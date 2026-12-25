@@ -7,3 +7,4 @@
 *.xcconfig text eol=lf
 *.png binary
 *.ico binary
+windows/flutter/generated_* text eol=lf
