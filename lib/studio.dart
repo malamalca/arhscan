@@ -1,0 +1,440 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' show AppExitResponse;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'cloud.dart';
+import 'main.dart';
+
+class Studio extends StatefulWidget {
+  const Studio({super.key});
+  @override
+  State<Studio> createState() => _StudioState();
+}
+
+class _StudioState extends State<Studio> {
+  static const dialogs = MethodChannel('arhscan/dialogs');
+  // Standard Flutter Windows build layout: build/windows/x64/runner/Release.
+  late final root = File(
+    Platform.resolvedExecutable,
+  ).parent.parent.parent.parent.parent.parent.path;
+  Directory? cache;
+  String? path, error, busy;
+  int spacing = 20, confidence = 1, range = 4;
+  Cloud? cloud;
+  late final AppLifecycleListener life;
+  bool closing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    life = AppLifecycleListener(
+      onExitRequested: () async {
+        if (busy != null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Finish processing before closing Arhscan.'),
+            ),
+          );
+          return AppExitResponse.cancel;
+        }
+        closing = true;
+        final old = cache;
+        cache = null;
+        if (old != null && await old.exists()) {
+          try {
+            await old.delete(recursive: true);
+          } on FileSystemException {
+            /* OS temp cleanup */
+          }
+        }
+        return AppExitResponse.exit;
+      },
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        load(null);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    life.dispose();
+    cache?.delete(recursive: true);
+    super.dispose();
+  }
+
+  Future<String> run(List<String> args) async {
+    final python = '$root\\.venv\\Scripts\\python.exe';
+    if (!File(python).existsSync()) {
+      throw Exception(
+        'Run Setup Windows.cmd in the Arhscan project. Keep the executable in its build folder.',
+      );
+    }
+    final r = await Process.run(
+      python,
+      ['-I', '-X', 'utf8', '$root\\processor\\scan.py', ...args],
+      stdoutEncoding: utf8,
+      stderrEncoding: utf8,
+    );
+    if (r.exitCode != 0) {
+      throw Exception((r.stderr as String).trim());
+    }
+    return r.stdout;
+  }
+
+  Future<void> guard(String status, Future<void> Function() action) async {
+    if (busy != null || closing) {
+      return;
+    }
+    setState(() {
+      busy = status;
+      error = null;
+    });
+    try {
+      await action();
+    } catch (e) {
+      if (mounted) {
+        setState(() => error = e.toString().replaceFirst('Exception: ', ''));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => busy = null);
+      }
+    }
+  }
+
+  Future<void> open() async {
+    try {
+      final file = await dialogs.invokeMethod<String>('open');
+      if (file != null && mounted) {
+        await load(file);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => error = e.toString());
+      }
+    }
+  }
+
+  Future<void> load(String? input, {int? mm, int? q, int? distance}) =>
+      guard('Processing frames', () async {
+        final target = await Directory.systemTemp.createTemp('Arhscan-');
+        final source = input ?? '${target.path}\\Demo.arhscan';
+        final newSpacing = mm ?? spacing,
+            newConfidence = q ?? confidence,
+            newRange = distance ?? range;
+        try {
+          if (input == null) {
+            await run(['demo', source]);
+          }
+          final meta = jsonDecode(
+            await run([
+              'process',
+              source,
+              '--folder',
+              target.path,
+              '--mm',
+              '$newSpacing',
+              '--range',
+              '$newRange',
+              '--confidence',
+              '$newConfidence',
+            ]),
+          );
+          final Uint8List bytes = await File(
+            '${target.path}\\preview.bin',
+          ).readAsBytes();
+          final result = Cloud(meta, bytes);
+          if (!mounted) {
+            return;
+          }
+          final old = cache;
+          setState(() {
+            path = input;
+            cloud = result;
+            cache = target;
+            spacing = newSpacing;
+            confidence = newConfidence;
+            range = newRange;
+          });
+          if (old != null) {
+            await old.delete(recursive: true);
+          }
+        } finally {
+          if (cache != target) {
+            await target.delete(recursive: true);
+          }
+        }
+      });
+  Future<void> save(String type) =>
+      guard('Exporting ${type.toUpperCase()}', () async {
+        final output = await dialogs.invokeMethod<String>(type);
+        if (output == null) {
+          return;
+        }
+        if (!output.toLowerCase().endsWith('.$type')) {
+          throw Exception('Choose a .$type filename.');
+        }
+        await run(['export', output, '--folder', cache!.path]);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Saved $output'),
+              duration: const Duration(seconds: 6),
+            ),
+          );
+        }
+      });
+  String number(int value) => value.toString().replaceAllMapped(
+    RegExp(r'(\d)(?=(\d{3})+$)'),
+    (m) => '${m[1]},',
+  );
+  Widget heading(String text) => Text(
+    text,
+    style: const TextStyle(
+      color: muted,
+      fontSize: 11,
+      fontWeight: FontWeight.w700,
+      letterSpacing: 1.55,
+    ),
+  );
+  Widget options(
+    String name,
+    int selected,
+    Map<int, String> choices,
+    void Function(int) onTap,
+  ) => Padding(
+    padding: const EdgeInsets.only(top: 15),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(name, style: const TextStyle(fontSize: 13)),
+        const SizedBox(height: 7),
+        DecoratedBox(
+          decoration: BoxDecoration(
+            color: ink,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Row(
+            children: [
+              for (final option in choices.entries)
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.all(3),
+                    child: TextButton(
+                      style: TextButton.styleFrom(
+                        padding: EdgeInsets.zero,
+                        minimumSize: const Size(0, 32),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        backgroundColor: selected == option.key
+                            ? const Color(0xff26443f)
+                            : Colors.transparent,
+                        foregroundColor: selected == option.key ? mint : muted,
+                      ),
+                      onPressed: busy != null
+                          ? null
+                          : () {
+                              if (selected != option.key) {
+                                onTap(option.key);
+                              }
+                            },
+                      child: Text(
+                        option.value,
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+  Widget sidebar() {
+    final c = cloud;
+    return ColoredBox(
+      color: panel,
+      child: ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          heading(path == null ? 'SYNTHETIC SAMPLE' : 'CAPTURE'),
+          const SizedBox(height: 6),
+          Text(
+            path == null ? 'Studio room' : File(path!).uri.pathSegments.last,
+            style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w600),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+          const SizedBox(height: 12),
+          if (c != null) ...[
+            Text(
+              '${number(c.count)} points   ·   ${number(c.frames)} frames',
+              style: const TextStyle(color: mint, fontSize: 14),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'XYZ   ${List.generate(3, (i) => (c.high[i] - c.low[i]).toStringAsFixed(2)).join(" × ")} m',
+              style: const TextStyle(color: muted, fontSize: 13),
+            ),
+            if (c.partial)
+              const Text(
+                'Incomplete last frame skipped.',
+                style: TextStyle(color: Colors.amber),
+              ),
+          ],
+          const Divider(height: 34, color: line),
+          heading('RECONSTRUCTION'),
+          options('Voxel spacing', spacing, {
+            10: '10 mm',
+            20: '20 mm',
+            30: '30 mm',
+            50: '50 mm',
+          }, (i) => load(path, mm: i)),
+          options('Maximum depth', range, {
+            2: '2 m',
+            3: '3 m',
+            4: '4 m',
+            5: '5 m',
+          }, (i) => load(path, distance: i)),
+          options('Depth confidence', confidence, {
+            1: 'Medium + high',
+            2: 'High only',
+          }, (i) => load(path, q: i)),
+          const Divider(height: 34, color: line),
+          FilledButton.icon(
+            onPressed: c == null || busy != null ? null : () => save('e57'),
+            icon: const Icon(Icons.file_download_outlined),
+            label: const Text('Export E57'),
+          ),
+          const SizedBox(height: 9),
+          OutlinedButton(
+            onPressed: c == null || busy != null ? null : () => save('ply'),
+            child: const Text('Export binary PLY'),
+          ),
+          const SizedBox(height: 12),
+          const Text(
+            'Full cloud   /   Meters   /   Z up',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: muted, fontSize: 12),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: LayoutBuilder(
+      builder: (context, box) {
+        final compact = box.maxWidth < 680;
+        final view = Stack(
+          fit: StackFit.expand,
+          children: [
+            if (cloud != null) Viewer(cloud!, key: ObjectKey(cloud)),
+            if (busy != null)
+              ColoredBox(
+                color: ink.withValues(alpha: .76),
+                child: Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const CircularProgressIndicator(),
+                      const SizedBox(height: 16),
+                      Text('$busy…'),
+                    ],
+                  ),
+                ),
+              ),
+            if (error != null)
+              Center(
+                child: Card(
+                  color: panel,
+                  child: Container(
+                    padding: const EdgeInsets.all(22),
+                    constraints: const BoxConstraints(maxWidth: 440),
+                    child: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.error_outline, color: Colors.amber),
+                          const SizedBox(height: 10),
+                          SelectableText(error!),
+                          if (cloud != null)
+                            TextButton(
+                              onPressed: () => setState(() => error = null),
+                              child: const Text('Keep previous cloud'),
+                            ),
+                          TextButton(
+                            onPressed: () => load(null),
+                            child: const Text('Load sample'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+        return Column(
+          children: [
+            Container(
+              height: 68,
+              padding: const EdgeInsets.symmetric(horizontal: 18),
+              decoration: const BoxDecoration(
+                color: panel,
+                border: Border(bottom: BorderSide(color: line)),
+              ),
+              child: Row(
+                children: [
+                  const Brand(),
+                  if (box.maxWidth > 750) ...[
+                    const SizedBox(width: 20),
+                    heading('POINT CLOUD STUDIO'),
+                  ],
+                  const Spacer(),
+                  if (path != null && box.maxWidth > 480)
+                    TextButton(
+                      onPressed: busy == null ? () => load(null) : null,
+                      child: const Text('Load sample'),
+                    ),
+                  const SizedBox(width: 12),
+                  OutlinedButton.icon(
+                    onPressed: busy == null ? open : null,
+                    icon: const Icon(
+                      Icons.folder_open_outlined,
+                      size: 20,
+                      color: mint,
+                    ),
+                    label: const Text('Open scan'),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: compact
+                  ? Column(
+                      children: [
+                        Expanded(child: view),
+                        Expanded(child: sidebar()),
+                      ],
+                    )
+                  : Row(
+                      children: [
+                        Expanded(child: view),
+                        SizedBox(width: 320, child: sidebar()),
+                      ],
+                    ),
+            ),
+          ],
+        );
+      },
+    ),
+  );
+}

@@ -1,0 +1,279 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'main.dart';
+
+class Capture extends StatefulWidget {
+  const Capture({super.key});
+  @override
+  State<Capture> createState() => _CaptureState();
+}
+
+class _CaptureState extends State<Capture> {
+  MethodChannel? bridge;
+  Timer? timer;
+  Map state = {};
+  String? failure;
+  bool waiting = false, polling = false;
+  void attach(int id) {
+    bridge = MethodChannel('arhscan/camera/$id');
+    timer?.cancel();
+    timer = Timer.periodic(
+      const Duration(milliseconds: 350),
+      (_) => call('status'),
+    );
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> call(String name) async {
+    final poll = name == 'status';
+    if (waiting || bridge == null || (poll && polling)) {
+      return;
+    }
+    if (poll) {
+      polling = true;
+    } else {
+      setState(() {
+        waiting = true;
+        failure = null;
+      });
+    }
+    try {
+      final result = await bridge!.invokeMapMethod<String, dynamic>(name);
+      if (mounted && result != null) {
+        setState(() => state = result);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => failure = e.toString());
+      }
+    } finally {
+      if (poll) {
+        polling = false;
+      } else if (mounted) {
+        setState(() => waiting = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final mode = state['mode'] ?? 'ready',
+        live = mode == 'recording',
+        paused = mode == 'paused',
+        saved = mode == 'saved';
+    final ok = state['tracking'] == true;
+    final hint =
+        failure ?? state['error'] ?? state['hint'] ?? 'Starting LiDAR…';
+    final seconds = state['seconds'] ?? 0;
+    final time =
+        '${(seconds ~/ 60).toString().padLeft(2, "0")}:${(seconds % 60).toString().padLeft(2, "0")}';
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          UiKitView(viewType: 'arhscan/camera', onPlatformViewCreated: attach),
+          const IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Colors.black87,
+                    Colors.transparent,
+                    Colors.transparent,
+                    Colors.black87,
+                  ],
+                  stops: [0, .27, .62, 1],
+                ),
+              ),
+            ),
+          ),
+          const IgnorePointer(
+            child: Center(
+              child: Icon(Icons.add, color: Colors.white70, size: 30),
+            ),
+          ),
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 10, 18, 18),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: FittedBox(
+                          alignment: Alignment.centerLeft,
+                          fit: BoxFit.scaleDown,
+                          child: Brand(),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerRight,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.circle,
+                                size: 10,
+                                color: live ? Colors.redAccent : mint,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                live
+                                    ? 'REC   $time'
+                                    : mode.toString().toUpperCase(),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 1.2,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    '${state["frames"] ?? 0} frames   /   ${state["mb"] ?? 0} MB   /   ${state["cells"] ?? 0} cells',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                  const Spacer(),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: ink.withValues(alpha: .90),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (saved)
+                          Text(
+                            state['name'] ?? '',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: mint,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        Text(
+                          hint,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: ok || saved ? Colors.white : Colors.amber,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        if (!saved)
+                          const Wrap(
+                            alignment: WrapAlignment.center,
+                            spacing: 14,
+                            runSpacing: 6,
+                            children: [
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.circle, color: mint, size: 10),
+                                  SizedBox(width: 5),
+                                  Text(
+                                    'Repeated',
+                                    style: TextStyle(fontSize: 13),
+                                  ),
+                                ],
+                              ),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.circle,
+                                    color: Colors.amber,
+                                    size: 10,
+                                  ),
+                                  SizedBox(width: 5),
+                                  Text(
+                                    'First pass',
+                                    style: TextStyle(fontSize: 13),
+                                  ),
+                                ],
+                              ),
+                              Text('0.25–5 m', style: TextStyle(fontSize: 13)),
+                            ],
+                          ),
+                        const SizedBox(height: 12),
+                        if (live || paused)
+                          Row(
+                            children: [
+                              Expanded(
+                                child: OutlinedButton(
+                                  onPressed: waiting || (paused && !ok)
+                                      ? null
+                                      : () => call(live ? 'pause' : 'resume'),
+                                  child: Text(live ? 'Pause' : 'Resume'),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: FilledButton.icon(
+                                  onPressed: waiting
+                                      ? null
+                                      : () => call('stop'),
+                                  icon: const Icon(Icons.stop),
+                                  label: const Text('Finish'),
+                                ),
+                              ),
+                            ],
+                          ),
+                        if (saved)
+                          Row(
+                            children: [
+                              Expanded(
+                                child: OutlinedButton(
+                                  onPressed: waiting ? null : () => call('new'),
+                                  child: const Text('New scan'),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: FilledButton.icon(
+                                  onPressed: waiting
+                                      ? null
+                                      : () => call('share'),
+                                  icon: const Icon(Icons.ios_share),
+                                  label: const Text('Share'),
+                                ),
+                              ),
+                            ],
+                          ),
+                        if (!live && !paused && !saved)
+                          FilledButton.icon(
+                            onPressed: waiting || !ok
+                                ? null
+                                : () => call('start'),
+                            icon: const Icon(Icons.fiber_manual_record),
+                            label: const Text('Start scan'),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
