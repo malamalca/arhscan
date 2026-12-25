@@ -1,0 +1,161 @@
+# Arhscan · Mac development guide
+
+**First goal** — Capture a real corner on an iPhone, transfer the recording to Windows, then check scale, orientation and RGB in a point cloud viewer. Until that works, keep scans short and retain the original files.
+
+The Mac builds the iOS app. The Windows application processes recordings and exports E57 and PLY. There is no macOS desktop target. You can develop the iPhone app without setting up Python on your Mac.
+
+## 1. Get the code
+
+For a new checkout from GitHub, run these commands in the directory where you keep projects.
+
+```bash
+git clone https://github.com/malamalca/arhscan.git
+cd arhscan
+```
+
+For an existing checkout, run `git status -sb` first. With a clean working tree on `main`, use `git pull --ff-only origin main`. Keep any local signing or code changes you need before updating.
+
+For an offline checkout, put the transfer file in a directory of your choice. From that directory run `git clone ./arhscan.bundle arhscan` and then `cd arhscan`. The bundle contains the history at the time of export. To connect that clone to GitHub later, first check `git remote -v`. If origin points to the bundle, run the following.
+
+```bash
+git remote set-url origin https://github.com/malamalca/arhscan.git
+git fetch origin
+git status -sb
+```
+
+A bundle can contain commits that have not reached GitHub. Inspect differences with `git log --oneline --left-right origin/main...HEAD` before merging or pushing.
+
+## 2. Prepare the Mac
+
+- Install the full Xcode app and finish its initial setup, including the iOS SDK. Use an Xcode release compatible with the iOS version on your phone.
+- Install Flutter stable. The Windows baseline used Flutter 3.44.7 with Dart 3.12.2. The package requires Dart 3.12 or later within the 3.x series. Starting with the same Flutter release helps keep dependency changes separate from porting issues.
+- Use an iPhone with a rear LiDAR scanner in portrait. The project's iOS deployment target is 15.0. A simulator can help with UI work but cannot verify depth capture.
+- Check [Flutter's iOS setup guide](https://docs.flutter.dev/platform-integration/ios/setup) for Xcode components, trust, and device setup.
+
+From the directory containing `pubspec.yaml`, run the checks below. Focus on the Flutter and iOS sections of the doctor report.
+
+```bash
+git status -sb
+git log -1 --oneline
+flutter --version
+xcodebuild -version
+xcrun --sdk iphoneos --show-sdk-path
+flutter doctor -v
+bash prepare-mac.sh
+```
+
+The [setup script](prepare-mac.sh) checks Xcode, resolves Flutter packages, runs analysis and widget tests, builds an unsigned debug app, and opens `ios/Runner.xcworkspace`. It stops on the first failure. The first run may download SDK artifacts. The unsigned build checks compilation. Installing on a phone requires signing.
+
+If a step fails, run the matching command below from the repository root to isolate it. Keep the first compiler error and its file and line number.
+
+```bash
+flutter pub get
+flutter analyze --no-pub
+flutter test --no-pub -r expanded
+flutter build ios --debug --no-codesign --no-pub
+open ios/Runner.xcworkspace
+```
+
+## 3. Sign, install and test
+
+1. Connect the unlocked iPhone to the Mac and trust the computer. Enable Developer Mode if prompted. Check that `flutter devices` lists the phone.
+2. In Xcode add your Apple account. Select the blue **Runner** project, then **TARGETS → Runner → Signing & Capabilities**. Enable automatic signing, select your team and replace the example bundle ID with a unique reverse-domain identifier. If Xcode reports signing errors on RunnerTests, use the same team and a distinct test bundle ID.
+3. Select the **Runner** scheme and the physical iPhone. Use **Product → Run** or **⌘R**. Grant camera access. With normal tracking, the camera preview should appear and **Start scan** should become available.
+4. Run **Product → Test** or **⌘U** on the Runner scheme. The [native header test](ios/RunnerTests/RunnerTests.swift) checks the magic bytes and a 96-byte sample frame header against Python-compatible bytes. It does not exercise LiDAR.
+5. Check `git diff -- ios/Runner.xcodeproj/project.pbxproj` after configuring signing. Review changes before committing. Keep personal development team settings, signing certificates, provisioning profiles and recordings out of shared commits.
+
+For more detail see [Flutter's iOS deployment guide](https://docs.flutter.dev/deployment/ios).
+
+## 4. Day-to-day development
+
+Once signing succeeds, select the device ID printed by Flutter. Replace the sample value on the second line.
+
+```bash
+flutter devices
+DEVICE_ID='replace-with-the-iPhone-device-id'
+flutter run -d "$DEVICE_ID"
+```
+
+Use `r` for Dart hot reload and `R` for a Dart restart. Finish any active recording before restarting. For changes to Swift, Info.plist or native registration, stop the app and build it again. [Flutter's hot reload guide](https://docs.flutter.dev/tools/hot-reload) explains the distinction.
+
+For frame rate, heat and memory checks, stop the debug session and run `flutter run --profile -d "$DEVICE_ID"` in the same terminal. Use Xcode Instruments for memory and CPU profiling. Start with one minute of scanning, then try five minutes. Track recorded frame count, file size and any interruption or thermal warning.
+
+### Where to change things
+
+| File | Responsibility |
+| --- | --- |
+| [lib/main.dart](lib/main.dart) | Selects the capture UI on iOS and the studio on Windows. |
+| [lib/capture.dart](lib/capture.dart) | Camera platform view, controls, status polling and messages. |
+| [ios/Runner/AppDelegate.swift](ios/Runner/AppDelegate.swift) | Registers the platform view with the implicit Flutter engine. |
+| [ios/Runner/Scanner.swift](ios/Runner/Scanner.swift) | ARKit session, rendering, tracking gate, recording, overlay and sharing. |
+| [ios/Runner/Info.plist](ios/Runner/Info.plist) | Camera usage description, portrait orientation and Files visibility. |
+| [processor/scan.py](processor/scan.py) | Reads frames, projects them into 3D, selects points per voxel and writes E57/PLY. |
+| [lib/studio.dart](lib/studio.dart) and [lib/cloud.dart](lib/cloud.dart) | Windows processor launcher, filters and interactive preview. |
+| [test/capture_test.dart](test/capture_test.dart) | Simulates the native camera channel and exercises capture controls. |
+| [processor/test_scan.py](processor/test_scan.py) | Synthetic round trip, confidence filtering, coordinate axes and truncated files. |
+
+### Capture behavior to preserve
+
+- The Flutter platform view type is `arhscan/camera`. Each view has a method channel named `arhscan/camera/<viewId>`. Status is polled every 350 ms. Frames stay on the native side.
+- The normal command sequence is `ready → start → recording → pause → paused → resume → recording → stop → saved`. The UI labels `stop` as **Finish**. Stopping while paused is valid. In the saved state, `share` opens the system share sheet and `new` returns to ready while retaining the file.
+- Starting and resuming require recent normal tracking and a depth confidence map. Limited tracking skips frames. A pause keeps the session alive. Backgrounding or interruption can finalize the recording. A zero-frame recording is discarded.
+- A serial worker processes one retained frame at a time. The preview target is up to 20 Hz. Recording accepts frames at least 0.24 s apart. The current elapsed counter sums accepted intervals with a cap, so use a separate timer for performance measurements.
+- The overlay tests a 5 cm grid in world space with medium or high confidence and depth between 0.25 and 5 m. Amber marks one recorded observation. Green means the same cell appeared in a later saved frame. A stationary phone can turn cells green. The visualization reports coverage only.
+- Preview orientation and storage orientation differ. The app rotates both the camera and mask for portrait display. The on-disk depth and sampled RGB stay in sensor orientation. Avoid rotating them a second time during projection.
+- [The recording specification](README.md#arhscan1-format) defines the byte layout and coordinate transform. Preserve existing readers when changing it. For incompatible changes use a new version marker, a matching reader and a test fixture. Update the Swift and Python tests together.
+
+## 5. First real-device acceptance run
+
+Use a bright, matte room with a door, a colored item on one side and at least one independently measured distance. Record the distance between identifiable endpoints before scanning.
+
+| Check | Expected observation |
+| --- | --- |
+| Scan an asymmetric corner for 10 seconds | The mask follows visible edges. The frame and file counters rise. Amber areas become green on a repeat pass. |
+| Pause for five seconds and move slightly | The image continues updating. Stored frame count and file size stay fixed. |
+| Resume, sweep through a doorway and return | Recording continues when tracking is normal. Inspect the first wall for double edges later. Finish after about 30–60 seconds. |
+| Finish, share and start a new scan | The finished file remains in **Files → On My iPhone → Arhscan**. A new recording has a separate filename. |
+| Transfer the completed file to Windows | **Open scan** loads the recording. Check the displayed filename, frame count and bounds. No partial-frame warning is expected for a normal stop. |
+| Export E57 and reopen independently | Check Z up, meter scale, color alignment, left/right placement, and a known dimension in CloudCompare or Archicad. Measure the error and retain the original file. |
+
+On the existing Windows machine, launch **Start Arhscan.cmd** from the project root. For a fresh Windows clone run **Setup Windows.cmd** first. Start with **20 mm**, **4 m**, **Medium + high**. The Windows preview draws a sample and overlapping points may show through. Export uses the full filtered cloud. The local origin is the initial AR session camera position, which may precede the recording. A negative floor elevation is normal.
+
+A segment stops at around 1 GB or 600,000 observed coverage cells. The processor limits output to six million voxels. Increase spacing on large recordings. Voxel size describes point selection, not the measurement error.
+
+### Record a test result
+
+Copy this template into your development notes. Use an anonymous scan label and keep the raw recording outside the repository.
+
+```text
+Commit / Flutter / Xcode
+Phone model / iOS / debug or profile
+Scene / duration / keyframes / MB
+Tracking interruptions / pauses
+Depth range / confidence / voxel spacing
+Processed points / partial-frame warning
+Measured distance / E57 distance / signed difference in mm
+Return wall separation in mm / color alignment / axis orientation
+Viewer and version / pass or follow-up / first reproducible error
+```
+
+## 6. Troubleshooting
+
+| Symptom | Next check |
+| --- | --- |
+| Xcode or the iPhone SDK cannot be found | Inspect `xcode-select -p` and Xcode's command line tools selection. Start full Xcode and finish platform installation. Rerun the SDK check. |
+| Missing Generated.xcconfig, Flutter framework or generated package | Run `flutter pub get` and the unsigned build from the repository root. Open the workspace. Do not copy generated Windows build directories to the Mac. |
+| Unsigned build succeeds but installation fails | Check team, bundle ID, device support, trust and Developer Mode. Resolve the specific signing message in Xcode. |
+| Camera access was denied | Allow camera access for Arhscan in iOS Settings and relaunch the app. |
+| Start stays disabled | Read the hint, verify rear LiDAR capability, move slowly toward a textured wall and check tracking plus `sceneDepth?.confidenceMap`. |
+| Black preview or missing native method | Check the first Xcode console error, platform view registration and channel ID. Perform a full rebuild after native edits. |
+| Preview is correct but export is mirrored or shifted | Check intrinsics scaling, column-major camera pose and sensor orientation in the writer and reader. Compare the native header test with the Python fixture. |
+| Windows says the last frame is incomplete | Compare transferred byte counts and recopy the finished file. Complete earlier frames can be read. Preserve the original before investigating. |
+| Doubled walls on return | Compare short and long passes, note tracking changes and measure the offset. Version 0.1 does not perform trajectory correction. |
+
+## 7. Next development work
+
+1. **Verify the phone pipeline.** Resolve any Xcode errors first. Run the native test and the short capture above. Record the first real measurement results. Windows tests cover synthetic data and mocked controls.
+2. **Check alignment and reliability.** Repeat the same route three times. Compare independent distances and return-wall offsets. Profile frame processing, memory and storage before increasing scan duration.
+3. **Support whole houses.** Keep original frames. Add overlap between segments, reference targets, registration and trajectory optimization. Confirm improvements against held-out distances before trusting a merged building.
+4. **Support upper façades.** The current depth-resolution RGB records lack the detail needed for distant photogrammetry. Plan calibrated high-resolution photo capture and independent scale checks. Keep photo coverage visually distinct from measured LiDAR coverage.
+
+For the next developer or Codex session, start from this file and the current Git status. A useful first task is “Build the iOS Runner on this Mac, run RunnerTests, and diagnose the first real-device capture. Keep ARHSCAN1 readable by the Windows processor.”

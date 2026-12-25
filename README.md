@@ -2,6 +2,18 @@
 
 An offline Flutter prototype for recording short LiDAR segments on iPhone and exporting colored, metric point clouds on Windows. The source includes the iOS capture view and Windows viewer. The Mac is needed for signing, compiling and testing the phone app.
 
+## Continue development on a Mac
+
+Start with the **[Mac development guide](MAC_DEVELOPMENT.md)** for setup, signing, daily development, the code map, troubleshooting and a real-device acceptance test. With Xcode and Flutter installed, use the following for a new checkout.
+
+```bash
+git clone https://github.com/malamalca/arhscan.git
+cd arhscan
+bash prepare-mac.sh
+```
+
+For an existing checkout, update the working tree first and run the script from the repository root. The next milestone is a real iPhone recording that opens on Windows and exports with verified dimensions, orientation and color.
+
 ## Try it on Windows
 
 On the original PC, double-click **Start Arhscan.cmd** in the project folder. Keep the executable in its build folder so it can find the Python processor. The app builds a synthetic room at startup. The default 20 mm settings should show 24 frames, 107,970 points and bounds of about 4.00 × 3.70 × 2.90 m.
@@ -12,19 +24,6 @@ On the original PC, double-click **Start Arhscan.cmd** in the project folder. Ke
 4. Open the E57 in Archicad or CloudCompare. Check a known length, the vertical axis and the color orientation. Local origin is the AR session's initial camera position. Set project elevation and building orientation separately.
 
 On a new Windows machine, install 64-bit Python 3.11 with the py launcher, Flutter (tested with 3.44.7), and Visual Studio C++ desktop build tools. Run **Setup Windows.cmd** once, then **Start Arhscan.cmd**. The setup downloads pinned Python wheels into .venv and builds the Windows release. During development use `flutter run -d windows`.
-
-## Build and sign on the Mac
-
-1. Clone the repository on your Mac. For an offline transfer, copy arhscan.bundle to the Mac and run `git clone ./arhscan.bundle arhscan` from the folder containing the bundle. Use the same Flutter release or another compatible stable SDK with Dart 3.12. Install Xcode, finish its first-launch setup, and run `flutter doctor -v`. Follow [Flutter's iOS setup guide](https://docs.flutter.dev/platform-integration/ios/setup) for any missing iOS tooling.
-2. In Terminal, change to the repository root that contains pubspec.yaml. Run this command to check the toolchain, fetch dependencies, run the Flutter tests, compile the unsigned iOS app and open Xcode.
-
-```sh
-bash prepare-mac.sh
-```
-
-3. In Xcode select the **Runner target → Signing & Capabilities**. Set a unique bundle identifier and your Apple development team. Keep automatic signing enabled. Connect and trust the LiDAR iPhone and enable Developer Mode if prompted. Select the phone as the destination.
-4. Run the Runner scheme. Grant camera access. The included iOS unit test checks the binary header. Run it with Product → Test. For capture performance use `flutter run --profile -d DEVICE_ID` after signing, using the ID from `flutter devices`.
-5. The deployment target is iOS 15. Use a physical phone with rear LiDAR in portrait. The simulator cannot capture a scan.
 
 ## First field test
 
