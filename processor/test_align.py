@@ -41,7 +41,7 @@ class Registration(unittest.TestCase):
         self.paths = [self.root / f'room{i}.arhscan' for i in range(3)]
 
     def test_printable_patterns(self):
-        sheet = Path(__file__).resolve().parents[1] / 'markers.html'
+        sheet = Path(__file__).resolve().parents[1] / 'docs' / 'field' / 'markers.html'
         patterns = re.findall(r'<path d="([^"]+)"', sheet.read_text(encoding="utf-8"))
         self.assertEqual(len(patterns), 12)
         for marker, pattern in enumerate(patterns, 1):

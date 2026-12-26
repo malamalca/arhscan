@@ -6,7 +6,7 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   exit 1
 fi
 if ! command -v flutter >/dev/null; then
-  echo "Flutter is missing from PATH. See the iOS setup section of README.md."
+  echo "Flutter is missing from PATH. See the setup instructions in docs/development/mac.md."
   exit 1
 fi
 if ! xcodebuild -version || ! xcrun --sdk iphoneos --show-sdk-path; then

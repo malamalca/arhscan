@@ -1,59 +1,74 @@
-# Miscellaneous
+# Operating system and editor files
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
 *.class
 *.log
-*.pyc
 *.swp
-.DS_Store
 .atom/
-.build/
-.buildlog/
 .history
 .svn/
-.swiftpm/
-migrate_working_dir/
-
-# IntelliJ related
+.idea/
+.vs/
+.vscode/settings.json
 *.iml
 *.ipr
 *.iws
-.idea/
 
-# The .vscode folder contains launch configuration and tasks you configure in
-# VS Code which you may wish to be included in version control, so this line
-# is commented out by default.
-#.vscode/
-
-# Flutter/Dart/Pub related
+# Flutter, Dart and build output
+.build/
+.buildlog/
+.swiftpm/
+migrate_working_dir/
 **/doc/api/
 **/ios/Flutter/.last_build_id
 .dart_tool/
+.flutter-plugins
 .flutter-plugins-dependencies
 .pub-cache/
 .pub/
 /build/
 /coverage/
-
-# Symbolication related
 app.*.symbols
-
-# Obfuscation related
 app.*.map.json
-
-# Android Studio will place build artifacts here
+*.ipa
+*.xcarchive/
+*.dSYM/
+*.xcresult/
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Python processor and test caches
 .venv/
 __pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local scans, exports and processor output
+/scratch/
 *.arhscan
 *.e57
+*.las
 *.ply
+points.bin
+preview.bin
+point-sources.bin
+sources.bin
+alignment.json
 
-# Local archives, reconstructed point caches and signing material
-/Arhscan-*-source.zip
+# Local transfer archives
+/*.zip
 /*.bundle
-/scratch/
+
+# Signing material and local environment settings
 *.p12
 *.mobileprovision
 *.p8
 .env
+.env.*
+!.env.example

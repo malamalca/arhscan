@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build a signed App Store package. Nothing is uploaded. See APP_STORE.md.
+# Build a signed App Store package. Nothing is uploaded. See docs/release/app-store.md.
 set -euo pipefail
 cd "$(dirname "$0")"
 fail() { echo "error: $*" >&2; exit 1; }
@@ -31,4 +31,4 @@ contents="$(unzip -l "${packages[0]}")"
 grep -q 'Runner.app/PrivacyInfo.xcprivacy' <<<"$contents" || fail "The privacy manifest is missing from the package."
 echo
 echo "Ready: ${packages[0]}"
-echo "Upload it with Apple's Transporter app, then continue with APP_STORE.md."
+echo "Upload it with Apple's Transporter app, then continue with docs/release/app-store.md."
