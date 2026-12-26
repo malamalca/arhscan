@@ -42,9 +42,11 @@ Show one action at a time beside the camera view. Give tracking interruptions pr
 
 ### Coverage and navigation
 
-Distinguish gaps in usable depth from first observations, repeated views and observations from different angles. A stationary phone should never earn the strongest coverage signal through repetition alone. Add a minimap with the walking path and scanned areas to help the operator find missed corners.
+The [scanning quality assistant](README.md#scanning-quality-assistant) and [live minimap](README.md#live-3d-minimap) are implemented. The overlay distinguishes depth gaps, first observations, repeats and multiple angles. The map shows scanned surfaces, phone position and the walking path in 3D or top view. Field validation on a LiDAR iPhone is still pending.
 
-Show marker IDs and repeated detections while scanning. Warn when the next room lacks shared targets. Monitor battery and storage, estimate remaining recording time and offer linked segments before a recording reaches its limit.
+[Live marker detection](README.md#live-marker-detection) now shows IDs and repeated observations while recording and compares shared targets with the preceding scan in the current session. Verify recognition on printed sheets and compare accepted IDs with the Windows alignment report.
+
+[Battery and storage monitoring](README.md#battery-and-recording-time) now includes thermal warnings and an estimate of remaining recording time. Validate estimates on an iPhone in both recording modes. Next, offer linked segments before a recording reaches its limit.
 
 ### A project that follows the building
 

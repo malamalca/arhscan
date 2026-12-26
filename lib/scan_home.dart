@@ -14,6 +14,7 @@ class ScanHome extends StatefulWidget {
 
 class _ScanHomeState extends State<ScanHome> {
   bool scanning = false;
+  Set<int> previousMarkers = const {};
 
   void showMessage(String message) {
     ScaffoldMessenger.of(context)
@@ -25,6 +26,8 @@ class _ScanHomeState extends State<ScanHome> {
   Widget build(BuildContext context) {
     if (scanning) {
       return Capture(
+        previousMarkers: previousMarkers,
+        onSavedMarkers: (ids) => previousMarkers = ids,
         onExit: (message) {
           if (!mounted) return;
           setState(() => scanning = false);

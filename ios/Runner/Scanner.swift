@@ -21,6 +21,7 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
     private let root: UIView
     private let photo = UIImageView()
     private let tint = UIImageView()
+    private let markerOverlay = MarkerOverlay()
     private let session = ARSession()
     private let channel: FlutterMethodChannel
     private let worker = DispatchQueue(label: "arhscan.capture", qos: .userInitiated)
@@ -33,11 +34,16 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
     private var tracking = false
     private var hint = "Waiting for camera permission…"
     private var lastGood = -1.0
+    private var ownsBatteryMonitoring = false
 
     init(_ bounds: CGRect, _ id: Int64, _ messenger: FlutterBinaryMessenger) {
         root = UIView(frame: bounds)
         channel = FlutterMethodChannel(name: "arhscan/camera/\(id)", binaryMessenger: messenger)
         super.init()
+        if !UIDevice.current.isBatteryMonitoringEnabled {
+            UIDevice.current.isBatteryMonitoringEnabled = true
+            ownsBatteryMonitoring = true
+        }
         root.backgroundColor = .black
         for layer in [photo, tint] {
             layer.frame = root.bounds
@@ -46,6 +52,12 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
             layer.clipsToBounds = true
             root.addSubview(layer)
         }
+        markerOverlay.frame = root.bounds
+        markerOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        markerOverlay.isOpaque = false
+        markerOverlay.isUserInteractionEnabled = false
+        markerOverlay.backgroundColor = .clear
+        root.addSubview(markerOverlay)
         session.delegate = self
         channel.setMethodCallHandler { [weak self] call, reply in
             guard let self = self else { reply(nil); return }
@@ -85,12 +97,17 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
     private func endSession() {
         guard !closed else { return }
         closed = true
+        if ownsBatteryMonitoring {
+            UIDevice.current.isBatteryMonitoringEnabled = false
+            ownsBatteryMonitoring = false
+        }
         tracking = false
         running = false
         session.delegate = nil
         session.pause()
         photo.image = nil
         tint.image = nil
+        markerOverlay.show([], size: .zero)
     }
     private func interrupt(_ message: String) {
         tracking = false
@@ -109,6 +126,7 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
     }
     func view() -> UIView { root }
     deinit {
+        if ownsBatteryMonitoring { UIDevice.current.isBatteryMonitoringEnabled = false }
         NotificationCenter.default.removeObserver(self)
         session.pause()
         channel.setMethodCallHandler(nil)
@@ -119,6 +137,17 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
         if action == "close" { endSession() }
         let ok = !closed && tracking && CACurrentMediaTime() - lastGood < 1.0
         let guidance = tracking && !ok ? "Waiting for depth…" : hint
+        let battery = UIDevice.current.batteryLevel
+        let state = UIDevice.current.batteryState
+        let charging = state == .charging || state == .full
+        let thermal: String
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: thermal = "nominal"
+        case .fair: thermal = "fair"
+        case .serious: thermal = "serious"
+        case .critical: thermal = "critical"
+        @unknown default: thermal = "unknown"
+        }
         worker.async { [capture] in
             let r = capture
             switch action {
@@ -131,14 +160,18 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
             case "close" where r.active: r.finish(nil)
             default: break
             }
-            let status = r.status(ok, guidance)
-            DispatchQueue.main.async { reply(status) }
+            var status = r.status(ok, guidance)
+            if battery >= 0 { status["battery"] = Int((battery * 100).rounded()) }
+            status["charging"] = charging
+            status["thermal"] = thermal
+            DispatchQueue.main.async { [status] in reply(status) }
         }
     }
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
         guard !closed, running, !processing, frame.timestamp - lastPreview >= 1.0/20 else { return }
         lastPreview = frame.timestamp
+        var recovering = false
         switch frame.camera.trackingState {
         case .normal:
             tracking = frame.sceneDepth?.confidenceMap != nil
@@ -148,6 +181,7 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
             hint = "Moving too fast. Hold the phone steady."
         case .limited(.relocalizing):
             tracking = false
+            recovering = true
             hint = "Tracking lost. Return to a familiar corner and hold still."
         case .limited(.insufficientFeatures):
             tracking = false
@@ -162,18 +196,22 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
         if tracking { lastGood = CACurrentMediaTime() }
         let usable = tracking
         processing = true
-        worker.async { [weak self] in
+        worker.async { [weak self, relocalizing = recovering] in
             guard let self = self else { return }
             autoreleasepool {
                 let input = CIImage(cvPixelBuffer: frame.capturedImage)
                 let s = min(1.0, 1152.0/input.extent.width)
                 let preview = input.transformed(by: CGAffineTransform(scaleX: s, y: s))
                 let image = self.context.createCGImage(preview, from: preview.extent)
+                if !usable { self.capture.trackingLost(relocalizing: relocalizing) }
                 let mask = usable ? self.capture.consume(frame) : nil
+                let hits = self.capture.mode == "recording" ? self.capture.markers.visible : []
+                let sensor = self.capture.markers.size
                 DispatchQueue.main.async {
                     guard !self.closed else { return }
                     if let image = image { self.photo.image = UIImage(cgImage: image, scale: 1, orientation: .right) }
                     self.tint.image = mask.map { UIImage(cgImage: $0, scale: 1, orientation: .right) }
+                    self.markerOverlay.show(hits, size: sensor)
                     self.processing = false
                 }
             }
@@ -269,6 +307,59 @@ struct RepeatFilter {
     }
 }
 
+// Bounded overview. Retain every nth newly occupied cell, doubling the stride
+// as the scan grows. Never traverse the full coverage dictionary during a poll.
+struct ScanMinimap {
+    static let pointLimit = 4096
+    static let pathLimit = 1024
+    private(set) var points: [SIMD4<Float>] = []
+    private(set) var path: [SIMD4<Float>] = []
+    private var spacing = 1
+    private var camera: [SIMD4<Float>] = []
+
+    mutating func add(_ point: SIMD4<Float>, index: Int) {
+        guard index % spacing == 0 else { return }
+        if points.count == Self.pointLimit {
+            points = stride(from: 0, to: points.count, by: 2).map { points[$0] }
+            spacing *= 2
+        }
+        points.append(point)
+    }
+
+    mutating func locate(_ pose: simd_float4x4) {
+        camera = [pose.columns.3, -pose.columns.2]
+    }
+
+    mutating func record(_ position: SIMD4<Float>, newSegment: Bool) {
+        // w marks a segment start. Never interpolate across tracking loss or a pause.
+        if !newSegment, var last = path.last {
+            last.w = 1
+            if simd_distance_squared(last, position) < 0.0025 { return }
+        }
+        if path.count == Self.pathLimit {
+            var reduced = [path[0]]
+            for i in stride(from: 2, to: path.count, by: 2) {
+                var vertex = path[i]
+                vertex.w = max(path[i-1].w, vertex.w)
+                reduced.append(vertex)
+            }
+            reduced.append(path[path.count-1])
+            path = reduced
+        }
+        var vertex = position
+        vertex.w = newSegment || path.isEmpty ? 1 : 0
+        path.append(vertex)
+    }
+
+    var snapshot: [String: FlutterStandardTypedData]? {
+        guard !path.isEmpty else { return nil }
+        func pack(_ vertices: [SIMD4<Float>]) -> FlutterStandardTypedData {
+            vertices.withUnsafeBytes { FlutterStandardTypedData(float32: Data($0)) }
+        }
+        return ["points": pack(points), "path": pack(path), "camera": pack(camera)]
+    }
+}
+
 // One camera position per keyframe, shared by every 5 cm cell it introduced.
 // Preview frames can read the map but never add evidence to it.
 struct ScanCoverage {
@@ -282,6 +373,7 @@ struct ScanCoverage {
     private static let maxCosine = cos(Float.pi / 30) // 6 degrees
     private var cameras: [SIMD4<Float>] = []
     private var cells: [Cell: Observation] = [:]
+    var minimap = ScanMinimap()
     private(set) var overlapping = 0
     private(set) var multiAngle = 0
     var count: Int { cells.count }
@@ -296,6 +388,7 @@ struct ScanCoverage {
         let frame = cameras.count - 1
         guard var seen = cells[key] else {
             guard write, cells.count < Self.limit else { return .unseen }
+            minimap.add(world, index: cells.count)
             cells[key] = Observation(anchor: frame, high: quality == 2)
             return .first
         }
@@ -335,15 +428,27 @@ struct ScanQuality {
     private var previous: (time: Double, pose: simd_float4x4)?
     private var candidate: Warning?
     private var driftUntil = -1.0
+    private(set) var awaitingRecovery = false
+    private var relocalized = false
+    private(set) var newSegment = true
     private(set) var warning: Warning?
     private(set) var speed: Float?
     private(set) var overlap: Int?
     private(set) var depth = 0
 
+    mutating func trackingLost(relocalizing: Bool) {
+        awaitingRecovery = true
+        warning = nil
+        candidate = nil
+        relocalized = relocalized || relocalizing
+    }
+
     mutating func update(time: Double, pose: simd_float4x4, valid: Int, pixels: Int, shared: Int) {
         depth = 100 * valid / pixels
         let old = previous
         previous = (time, pose)
+        newSegment = old == nil || awaitingRecovery
+        defer { awaitingRecovery = false; relocalized = false }
         speed = nil
         overlap = nil
         var fast = false
@@ -354,10 +459,11 @@ struct ScanQuality {
             let trace = simd_dot(pose[0], old.pose[0]) + simd_dot(pose[1], old.pose[1])
                 + simd_dot(pose[2], old.pose[2])
             let angle = acos(max(-1, min(1, (trace - 1) / 2))) * 180 / Float.pi
-            if dt >= 1 || (dt > 0 && distance > 0.5 && distance / Float(dt) > 2.5) {
+            if relocalized || dt >= 1 || (dt > 0 && distance > 0.5 && distance / Float(dt) > 2.5) {
                 // A missing interval or abrupt pose jump suggests risk, not measured drift.
+                newSegment = true
                 driftUntil = time + 4
-            } else if dt > 0 {
+            } else if dt > 0 && !awaitingRecovery {
                 let rate = distance / Float(dt)
                 speed = rate
                 fast = rate > 0.65 || angle / Float(dt) > 50
@@ -383,6 +489,10 @@ struct ScanQuality {
 
 // All recording state is confined to the serial worker queue.
 private final class Recording {
+    private static let byteLimit = 1_000_000_000
+    private var diskCheck = -Double.infinity
+    private var freeAtCheck: Int?
+    private var bytesAtCheck = 0
     var mode = "ready"
     var active: Bool { mode == "recording" || mode == "paused" }
     var file: URL?
@@ -394,8 +504,24 @@ private final class Recording {
     private var problem: String?
     private var coverage = ScanCoverage()
     private var quality = ScanQuality()
+    private(set) var markers = MarkerHistory()
     private var compact = true
     private var filter = RepeatFilter()
+
+    // Read volume metadata off the UI thread, not once per camera frame.
+    // Between checks account only for data written since that reading.
+    private func availableBytes() -> Int? {
+        let now = CACurrentMediaTime()
+        if now - diskCheck >= 5 {
+            diskCheck = now
+            bytesAtCheck = bytes
+            let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            let values = try? folder?.resourceValues(forKeys: [.volumeAvailableCapacityKey])
+            freeAtCheck = values?.volumeAvailableCapacity
+        }
+        guard let free = freeAtCheck, free >= 0 else { return nil }
+        return max(0, free - (bytes - bytesAtCheck))
+    }
 
     func status(_ ok: Bool, _ guidance: String) -> [String: Any] {
         var hint = guidance
@@ -405,7 +531,19 @@ private final class Recording {
             "seconds": Int(seconds), "mb": String(format: "%.1f", Double(bytes)/1_000_000),
             "cells": coverage.count, "multiAngle": coverage.multiAngle,
             "name": file?.lastPathComponent ?? ""]
-        if mode == "recording" && ok && lastKey >= 0 {
+        if let free = availableBytes() { values["freeBytes"] = free }
+        if active {
+            values["recordedSeconds"] = seconds
+            values["fileBytesLeft"] = max(0, Self.byteLimit - bytes)
+            values["cellsLeft"] = max(0, ScanCoverage.limit - coverage.count)
+        }
+        if active, let snapshot = coverage.minimap.snapshot { values["minimap"] = snapshot }
+        if !markers.counts.isEmpty {
+            values["markers"] = markers.counts.keys.sorted().map {
+                ["id": $0, "count": markers.counts[$0] ?? 0]
+            }
+        }
+        if mode == "recording" && ok && lastKey >= 0 && !quality.awaitingRecovery {
             values["depth"] = quality.depth
             if let speed = quality.speed { values["speed"] = Double(speed) }
             if let overlap = quality.overlap { values["overlap"] = overlap }
@@ -421,6 +559,8 @@ private final class Recording {
         filter = RepeatFilter()
         coverage = ScanCoverage()
         quality = ScanQuality()
+        markers = MarkerHistory()
+        diskCheck = -Double.infinity
         count = 0; bytes = 0; seconds = 0; lastKey = -1
         file = nil
     }
@@ -428,6 +568,10 @@ private final class Recording {
         mode = "recording"
         lastKey = -1
         quality = ScanQuality()
+    }
+    func trackingLost(relocalizing: Bool) {
+        markers.clearView()
+        if mode == "recording" { quality.trackingLost(relocalizing: relocalizing) }
     }
     func start(compact: Bool) {
         reset()
@@ -483,6 +627,7 @@ private final class Recording {
         let sx = Float(w)/Float(iw), sy = Float(h)/Float(ih)
         let fx = k[0][0]*sx, fy = k[1][1]*sy, cx = k[2][0]*sx, cy = k[2][1]*sy
         let pose = frame.camera.transform
+        coverage.minimap.locate(pose)
         for buffer in [map, confidence, camera] { CVPixelBufferLockBaseAddress(buffer, .readOnly) }
         defer {
             for buffer in [map, confidence, camera] { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
@@ -492,6 +637,12 @@ private final class Recording {
               let uvp = CVPixelBufferGetBaseAddressOfPlane(camera,1) else { return nil }
         let ds = CVPixelBufferGetBytesPerRow(map), qs = CVPixelBufferGetBytesPerRow(confidence)
         let ys = CVPixelBufferGetBytesPerRowOfPlane(camera,0), us = CVPixelBufferGetBytesPerRowOfPlane(camera,1)
+        let hits = write ? LiveMarker.detect(
+            luma: yp, imageWidth: iw, imageHeight: ih, stride: ys,
+            width: w, height: h, depth: dp, depthStride: ds,
+            confidence: qp, confidenceStride: qs,
+            intrinsics: SIMD4<Float>(fx,fy,cx,cy), pose: pose) : []
+        let markerPixels = compact ? LiveMarker.keepMask(hits, width: w, height: h) : []
         var mask = Data(count: w*h*4)
         var pixels = Data(count: write ? w*h*8 : 0)
         if write && compact { filter.begin(count) }
@@ -514,10 +665,11 @@ private final class Recording {
                             let j = i*4
                             out[j] = 100; out[j+1] = 30; out[j+2] = 40; out[j+3] = 106
                         }
-                        if !usable && (!write || compact) { continue }
+                        let keepMarker = !markerPixels.isEmpty && markerPixels[i]
+                        if !usable && (!write || (compact && !keepMarker)) { continue }
                         let local = SIMD4<Float>((Float(u)-cx)*d/fx, (cy-Float(v))*d/fy, -d, 1)
                         let world = pose * local
-                        if write && (!compact || filter.keep(world, q, u, v)) {
+                        if write && (!compact || keepMarker || filter.keep(world, q, u, v)) {
                             let ix = (2*u+1)*iw/(2*w)
                             let yy = Int(luma[ix]), cb = Int(chroma[ix & ~1])-128
                             let cr = Int(chroma[(ix & ~1)+1])-128
@@ -549,11 +701,13 @@ private final class Recording {
                 var record = ScanFormat.header(w, h, t, SIMD4<Float>(fx,fy,cx,cy), pose)
                 record.append(ScanFormat.block(pixels))
                 try stream?.write(contentsOf: record)
+                markers.record(hits, width: w, height: h)
                 quality.update(time: t, pose: pose, valid: valid, pixels: w*h, shared: coverage.overlapping)
+                coverage.minimap.record(pose.columns.3, newSegment: quality.newSegment)
                 if lastKey >= 0 { seconds += min(0.5,t-lastKey) }
                 lastKey = t; bytes += record.count; count += 1
                 if count % 20 == 0 { try stream?.synchronize() }
-                if bytes >= 1_000_000_000 || coverage.count >= ScanCoverage.limit {
+                if bytes >= Self.byteLimit || coverage.count >= ScanCoverage.limit {
                     finish("Scan saved at the size limit. Start another scan for the next area.")
                 }
             } catch { finish("Write stopped. \(error.localizedDescription)") }

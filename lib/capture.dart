@@ -1,11 +1,20 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'capture_resources.dart';
 import 'main.dart';
+import 'scan_minimap.dart';
 
 class Capture extends StatefulWidget {
-  const Capture({super.key, required this.onExit});
+  const Capture({
+    super.key,
+    required this.onExit,
+    this.previousMarkers = const {},
+    this.onSavedMarkers,
+  });
   final ValueChanged<String?> onExit;
+  final Set<int> previousMarkers;
+  final ValueChanged<Set<int>>? onSavedMarkers;
   @override
   State<Capture> createState() => _CaptureState();
 }
@@ -14,6 +23,7 @@ class _CaptureState extends State<Capture> with WidgetsBindingObserver {
   MethodChannel? bridge;
   Timer? timer;
   Map state = {};
+  final budget = RecordingBudget();
   String? failure;
   bool waiting = false, polling = false;
   bool compact = true;
@@ -40,6 +50,7 @@ class _CaptureState extends State<Capture> with WidgetsBindingObserver {
       );
       final info = saved ?? finalState;
       if (info?['mode'] == 'saved') {
+        widget.onSavedMarkers?.call(_repeated(_markerCounts(info!)));
         message =
             info?['error'] as String? ??
             'Saved ${info?['name']}. Open Saved Scans to view or export it.';
@@ -90,6 +101,7 @@ class _CaptureState extends State<Capture> with WidgetsBindingObserver {
           await close(result);
           return;
         }
+        budget.update(result);
         setState(() => state = result);
       }
     } catch (e) {
@@ -127,6 +139,7 @@ class _CaptureState extends State<Capture> with WidgetsBindingObserver {
     final speed = state['speed'] as num?;
     final cells = state['cells'] as int? ?? 0;
     final multiAngle = state['multiAngle'] as int?;
+    final markers = _markerCounts(state);
     final seconds = state['seconds'] ?? 0;
     final time =
         '${(seconds ~/ 60).toString().padLeft(2, "0")}:${(seconds % 60).toString().padLeft(2, "0")}';
@@ -210,7 +223,10 @@ class _CaptureState extends State<Capture> with WidgetsBindingObserver {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 14),
+                  if (state.containsKey('thermal'))
+                    CaptureResources(state: state, estimate: budget.estimate)
+                  else
+                    const SizedBox(height: 14),
                   Text(
                     '${state["frames"] ?? 0} frames   /   ${state["mb"] ?? 0} MB   /   $cells cells',
                     textAlign: TextAlign.center,
@@ -222,7 +238,20 @@ class _CaptureState extends State<Capture> with WidgetsBindingObserver {
                       textAlign: TextAlign.center,
                       style: const TextStyle(fontSize: 13, color: mint),
                     ),
-                  const Spacer(),
+                  if ((live || paused) &&
+                      (markers.isNotEmpty || widget.previousMarkers.isNotEmpty))
+                    _MarkerSummary(markers, widget.previousMarkers),
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.topRight,
+                      child: (live || paused) && state['minimap'] is Map
+                          ? ScanMinimap(
+                              snapshot: state['minimap'] as Map,
+                              tracking: ok,
+                            )
+                          : null,
+                    ),
+                  ),
                   Container(
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
@@ -346,6 +375,66 @@ class _CaptureState extends State<Capture> with WidgetsBindingObserver {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+Map<int, int> _markerCounts(Map state) => {
+  for (final marker in state['markers'] as List? ?? const [])
+    marker['id'] as int: marker['count'] as int,
+};
+
+Set<int> _repeated(Map<int, int> counts) => {
+  for (final entry in counts.entries)
+    if (entry.value >= 2) entry.key,
+};
+
+class _MarkerSummary extends StatelessWidget {
+  const _MarkerSummary(this.counts, this.previous);
+
+  final Map<int, int> counts;
+  final Set<int> previous;
+
+  @override
+  Widget build(BuildContext context) {
+    final shared = _repeated(counts).intersection(previous);
+    final matched = shared.isNotEmpty;
+    return Container(
+      margin: const EdgeInsets.only(top: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: ink.withValues(alpha: .89),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            if (previous.isNotEmpty)
+              Text(
+                matched
+                    ? 'Shared IDs ${shared.join(", ")}'
+                    : 'No shared ID yet · Previous ${previous.join(", ")}',
+                style: TextStyle(
+                  color: matched ? mint : Colors.amber,
+                  fontSize: 12,
+                ),
+              ),
+            for (final marker in counts.entries)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: Text(
+                  'ID ${marker.key} · ${marker.value}×',
+                  style: TextStyle(
+                    color: marker.value >= 2 ? mint : Colors.amber,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

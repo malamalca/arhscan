@@ -28,9 +28,19 @@ Tap the **Export** icon beside the filename or in the 3D viewer. Choose **E57** 
 
 **Compress E57** is on by default. It rounds each coordinate to the nearest millimeter and packs the values into a standard `.e57` file. No unzipping is required. Turn the switch off before tapping **E57** to export floating-point coordinates instead. LAS always uses millimeter precision.
 
+## Battery and recording time
+
+The camera screen shows battery percentage, charging status and free space on the phone. A dash means the reading is unavailable. Low battery warnings start at 20% when unplugged. A storage warning appears below 500 MB.
+
+After five seconds of recorded data, the estimate shows how much longer the current segment may last and which limit is closest. **File** means the 1 GB recording cap, **cells** means the 600,000 observed cell cap, and **storage** means free space on the phone. The estimate uses up to 30 seconds of recent growth. It can change quickly when moving from a familiar area into a new room.
+
+**Battery** enters the estimate after at least two minutes of uninterrupted, unplugged recording and a drop of at least three percentage points. Pausing, losing tracking or connecting power resets the battery estimate. The remaining time is approximate. A warning appears in the final estimated minute.
+
+**Warm** indicates elevated temperature. If a serious or critical heat warning appears, finish the scan and let the phone cool. These warnings leave the recording controls available. The app does not stop recording based on an estimate.
+
 ## Scanning quality assistant
 
-During recording, follow the prompt above **Pause** and **Finish**. Slow down if you move or turn too fast. If overlap drops, bring a previously scanned surface back into view. If tracking is limited, the recorder skips frames until it recovers. A long gap or sudden camera position jump can trigger **Possible drift**. Revisit a known corner and check for doubled edges. The assistant does not measure or correct drift.
+During recording, follow the prompt above **Pause** and **Finish**. Slow down if you move or turn too fast. If overlap drops, bring a previously scanned surface back into view. If tracking is limited, the recorder skips frames until it recovers. A long gap, sudden camera position jump or ARKit relocalization can trigger **Possible drift**. Revisit a known corner and check for doubled edges. The assistant does not measure or correct drift.
 
 **Depth** is the share of the latest recorded frame with usable depth. **Overlap** is the share of those usable samples that fall in a 5 cm cell seen in an earlier recorded frame. Speed is the distance between camera positions divided by the time between frames. The first frame after starting or resuming has no speed or overlap estimate.
 
@@ -43,9 +53,25 @@ During recording, follow the prompt above **Pause** and **Finish**. Slow down if
 
 The percentage above the camera view counts green cells among all observed cells in this recording. It cannot tell how much of the room remains unseen. A clear area may have usable depth that has not yet been recorded. Pausing freezes the coverage history. These indicators guide capture and do not certify measurement accuracy.
 
+## Live 3D minimap
+
+The map appears after the first recorded frame. Tap it to switch between **3D** and **Top**. The white ring marks where recording started, the amber line traces your recorded path and the mint arrow shows the phone position and horizontal viewing direction. A dot replaces the arrow when you aim straight up or down. Blue points represent sampled surfaces, with lighter shades for higher points. The map fits the scan automatically and uses the local AR session axes.
+
+During **Pause**, the position follows the phone while the path and scanned areas stay fixed. If tracking fails, **Last known** marks the most recent usable position in amber. The path restarts after a pause, lost tracking or a suspected jump. Empty patches can result from sampling. Use the camera overlay to check coverage before leaving a room.
+
+## Live marker detection
+
+Print the [ArUco sheets](markers.html) and fix two different IDs near a doorway, far enough apart to help alignment. Keep each sheet in one location. Start recording, face the full sheet from about 0.6–1 m away and hold still for two seconds. Detection runs locally on recording keyframes in both modes. Keep the white margin in view.
+
+- **Yellow** marks the first saved observation with usable depth. **Mint** means at least two saved observations agree on the marker center within 5 cm.
+- **Orange** means the current observation did not count. For **Check depth**, face the sheet squarely and move closer. For **Check position**, verify that the sheet stayed fixed. **Duplicate ID** means the same ID appears twice in view.
+- The scrollable summary keeps the counts visible after a marker leaves view. **ID 7 · 2×** means two accepted frames. If the preceding scan had repeated IDs, the next scan shows **No shared ID yet** until it records one of those IDs twice. **Shared IDs** lists the matches. This comparison lasts only for consecutive scans in the current app session.
+
+The phone checks the center of the sheet. Windows independently verifies the depth plane and corners before alignment. Always inspect the alignment report. Pausing freezes the counts, and ending a recording clears the live overlay.
+
 ## Capture size
 
-- **Compact** is the default. It keeps two observations per 10 mm cell from different frames, the first upgrade to high confidence, and a sparse grid of valid pixels for color matching. Redundant samples and readings outside the accepted confidence and 0.25–5 m range are discarded. Reduction happens on the phone before compression. Use this mode for routine room scans.
+- **Compact** is the default. It keeps two observations per 10 mm cell from different frames, the first upgrade to high confidence, and a sparse grid of valid pixels for color matching. Around detected ArUco sheets it keeps all samples, including the white margin, for desktop recognition. Elsewhere it discards redundant samples and readings outside the accepted confidence and 0.25–5 m range. Reduction happens on the phone before compression. Use this mode for routine room scans.
 - **Lossless** compresses all depth, confidence and RGB samples in each stored keyframe. Choose it for maximum flexibility in reprocessing. Neither mode increases camera resolution.
 - The file extension stays `.arhscan`. Size depends on overlap, motion and detail. The 10 mm capture grid is separate from the desktop output spacing and the 50 mm live coverage display. Always keep an original recording when converting an existing file.
 

@@ -1,7 +1,9 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:arhscan/cloud.dart';
 import 'package:arhscan/scan_home.dart';
+import 'package:arhscan/scan_minimap.dart';
 import 'package:arhscan/scan_viewer.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -226,6 +228,8 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       final messenger = tester.binding.defaultBinaryMessenger;
       var tracking = false;
+      var observations = 0;
+      var thermal = 'nominal';
       String? warning;
       var mode = 'ready';
       final actions = <String>[];
@@ -254,6 +258,13 @@ void main() {
             return <String, dynamic>{
               'mode': mode,
               'tracking': tracking,
+              'battery': 74,
+              'charging': false,
+              'freeBytes': 12300000000,
+              'thermal': thermal,
+              'recordedSeconds': mode == 'ready' ? null : 31.0,
+              'fileBytesLeft': 952000000,
+              'cellsLeft': 558000,
               'name': 'Room.arhscan',
               'frames': mode == 'ready' ? 0 : 120,
               'cells': 42000,
@@ -262,6 +273,15 @@ void main() {
               'speed': 0.4,
               'overlap': 64,
               'warning': warning,
+              'markers': [
+                if (observations > 0) {'id': 7, 'count': observations},
+                {'id': 3, 'count': 1},
+              ],
+              'minimap': {
+                'camera': Float32List.fromList([1, 0, 0, 1, 0, 0, -1, 0]),
+                'path': Float32List.fromList([0, 0, 0, 1, 1, 0, 0, 0]),
+                'points': Float32List.fromList([1, 1, -2, 1, 0, -1, -2, 1]),
+              },
               'seconds': 31,
               'mb': 48,
               'hint': tracking ? 'Ready' : 'Tracking limited',
@@ -293,12 +313,25 @@ void main() {
       expect(channels, isEmpty);
       await press('New Scan');
       expect(find.text('Tracking limited'), findsOneWidget);
+      expect(find.text('74%'), findsOneWidget);
+      expect(find.text('12.3 GB free'), findsOneWidget);
+      expect(find.text('Estimating…'), findsNothing);
+      expect(find.byType(ScanMinimap), findsNothing);
+      expect(find.textContaining('ID 3'), findsNothing);
       await press('Start scan');
       expect(actions, isEmpty);
       tracking = true;
       await tick();
       await press('Start scan');
       expect(find.text('REC   00:31'), findsOneWidget);
+      expect(find.text('Estimating…'), findsOneWidget);
+      expect(find.text('ID 3 · 1×'), findsOneWidget);
+      observations = 2;
+      await tick();
+      expect(find.text('ID 7 · 2×'), findsOneWidget);
+      expect(find.byType(ScanMinimap), findsOneWidget);
+      await press('3D');
+      expect(find.text('Top'), findsOneWidget);
       for (final label in ['Gap', 'First pass', 'Repeat', 'Multi-angle']) {
         expect(find.text(label), findsOneWidget);
       }
@@ -316,13 +349,22 @@ void main() {
         await tick();
         expect(find.textContaining(entry.value), findsOneWidget);
       }
+      thermal = 'critical';
       tracking = false;
       await tick();
+      expect(find.textContaining('Critical heat'), findsOneWidget);
       expect(find.text('Tracking limited'), findsOneWidget);
+      expect(find.text('Last known'), findsOneWidget);
+      expect(find.text('Top'), findsOneWidget);
       expect(find.textContaining('Possible drift'), findsNothing);
       expect(find.textContaining('Overlap 64%'), findsNothing);
+      thermal = 'nominal';
       tracking = true;
       await press('Pause');
+      expect(find.textContaining('Critical heat'), findsNothing);
+      expect(find.text('Last known'), findsNothing);
+      await press('Top');
+      expect(find.text('3D'), findsOneWidget);
       expect(find.textContaining('Possible drift'), findsNothing);
       expect(find.textContaining('0.40 m/s'), findsNothing);
       warning = null;
@@ -334,6 +376,7 @@ void main() {
       await tick();
       await press('Resume');
       await press('Finish');
+      expect(find.byType(ScanMinimap), findsNothing);
       expect(find.textContaining('Room.arhscan'), findsOneWidget);
       expect(find.byType(UiKitView), findsNothing);
       await press('New Scan');
@@ -341,8 +384,16 @@ void main() {
       expect(actions, ['start', 'pause', 'resume', 'stop', 'close']);
       expect(channels.length, 2);
       await press('Lossless');
+      observations = 0;
       await press('Start scan');
       expect(actions.last, 'startLossless');
+      expect(find.text('No shared ID yet · Previous 7'), findsOneWidget);
+      observations = 1;
+      await tick();
+      expect(find.text('No shared ID yet · Previous 7'), findsOneWidget);
+      observations = 2;
+      await tick();
+      expect(find.text('Shared IDs 7'), findsOneWidget);
       expect(find.text('Finish'), findsOneWidget);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       await tick();

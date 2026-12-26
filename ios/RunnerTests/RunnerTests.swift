@@ -4,6 +4,122 @@ import Compression
 @testable import Runner
 
 final class RunnerTests: XCTestCase {
+    func testLiveSheetDetectionAndCompactMargin() throws {
+        let w = 128, h = 96
+        let luma = UnsafeMutablePointer<UInt8>.allocate(capacity: w*h)
+        let depth = UnsafeMutablePointer<Float>.allocate(capacity: w*h)
+        let confidence = UnsafeMutablePointer<UInt8>.allocate(capacity: w*h)
+        defer { luma.deallocate(); depth.deallocate(); confidence.deallocate() }
+        luma.initialize(repeating: 230, count: w*h)
+        depth.initialize(repeating: 1, count: w*h)
+        confidence.initialize(repeating: 2, count: w*h)
+        let rows = ["000000", "000000", "011110", "010010", "010100", "000000"]
+        for (y, row) in rows.enumerated() {
+            for (x, bit) in row.enumerated() where bit == "0" {
+                for v in 0..<8 { for u in 0..<8 {
+                    luma[(24+8*y+v)*w+40+8*x+u] = 15
+                } }
+            }
+        }
+        func detect() -> [LiveMarker] {
+            LiveMarker.detect(luma: UnsafeRawPointer(luma), imageWidth: w, imageHeight: h,
+                              stride: w, width: w, height: h,
+                              depth: UnsafeMutableRawPointer(depth), depthStride: w*4,
+                              confidence: UnsafeMutableRawPointer(confidence), confidenceStride: w,
+                              intrinsics: SIMD4<Float>(240,240,64,48), pose: matrix_identity_float4x4)
+        }
+        let hits = detect()
+        XCTAssertEqual(hits.map { $0.id }, [1])
+        XCTAssertEqual(try XCTUnwrap(hits.first?.center).z, -1)
+        let keep = LiveMarker.keepMask(hits, width: w, height: h)
+        XCTAssertTrue(keep[25*w+36])
+        XCTAssertTrue(keep[48*w+64])
+        XCTAssertFalse(keep[0])
+        for i in 0..<(w*h) { confidence[i] = 0 }
+        let weak = detect()
+        XCTAssertEqual(weak.count, 1)
+        XCTAssertNil(weak.first?.center)
+    }
+
+    func testMarkerCountsRequireSeparateConsistentFrames() {
+        var history = MarkerHistory()
+        let hit = LiveMarker(id: 7, corners: [], center: SIMD4<Float>(0, 0, -1, 1))
+        history.record([hit, hit], width: 256, height: 192)
+        XCTAssertEqual(history.visible.first?.issue, "Duplicate ID")
+        XCTAssertNil(history.counts[7])
+        history.record([hit], width: 256, height: 192)
+        history.record([LiveMarker(id: 7, corners: [], center: nil)], width: 256, height: 192)
+        XCTAssertEqual(history.visible.first?.issue, "Check depth")
+        let moved = LiveMarker(id: 7, corners: [], center: SIMD4<Float>(0.2, 0, -1, 1))
+        history.record([moved], width: 256, height: 192)
+        XCTAssertEqual(history.visible.first?.issue, "Check position")
+        XCTAssertEqual(history.counts[7], 1)
+        history.record([hit], width: 256, height: 192)
+        XCTAssertEqual(history.counts[7], 2)
+        history.clearView()
+        XCTAssertTrue(history.visible.isEmpty)
+        XCTAssertEqual(history.counts[7], 2)
+    }
+
+    func testMinimapSamplesOnlyNewCellsAndKeepsStartAndBreaks() {
+        var coverage = ScanCoverage()
+        let origin = SIMD4<Float>(0, 0, 0, 1)
+        coverage.begin(origin)
+        let point = SIMD4<Float>(0, 0, -2, 1)
+        _ = coverage.sample(point, quality: 2, write: false)
+        XCTAssertTrue(coverage.minimap.points.isEmpty)
+        _ = coverage.sample(point, quality: 2, write: true)
+        _ = coverage.sample(point, quality: 2, write: true)
+        XCTAssertEqual(coverage.minimap.points, [point])
+
+        var map = ScanMinimap()
+        XCTAssertNil(map.snapshot)
+        map.locate(matrix_identity_float4x4)
+        for i in 0..<(ScanMinimap.pointLimit * 3) {
+            map.add(SIMD4<Float>(Float(i), 0, 0, 1), index: i)
+        }
+        XCTAssertLessThanOrEqual(map.points.count, ScanMinimap.pointLimit)
+        XCTAssertEqual(map.points.first, origin)
+        XCTAssertEqual(map.points.last?.x, Float(ScanMinimap.pointLimit * 3 - 4))
+        map.record(origin, newSegment: true)
+        map.record(origin, newSegment: false)
+        XCTAssertEqual(map.path.count, 1)
+        for i in 1...ScanMinimap.pathLimit {
+            map.record(SIMD4<Float>(Float(i), 0, 0, 1), newSegment: i == 3)
+        }
+        XCTAssertLessThanOrEqual(map.path.count, ScanMinimap.pathLimit)
+        XCTAssertEqual(map.path.first, origin)
+        XCTAssertEqual(map.path[2].w, 1)
+        XCTAssertEqual(map.path.last?.x, Float(ScanMinimap.pathLimit))
+        XCTAssertEqual(map.snapshot?["camera"]?.data.count, 32)
+        XCTAssertEqual(map.snapshot?["path"]?.data.count, map.path.count * 16)
+    }
+
+    func testShortTrackingLossBreaksPathAndRelocalizationWarns() {
+        var quality = ScanQuality()
+        func frame(_ time: Double) {
+            quality.update(time: time, pose: matrix_identity_float4x4,
+                           valid: 80, pixels: 100, shared: 70)
+        }
+        frame(0)
+        XCTAssertTrue(quality.newSegment)
+        frame(0.25)
+        XCTAssertFalse(quality.newSegment)
+        quality.trackingLost(relocalizing: false)
+        frame(0.5)
+        XCTAssertTrue(quality.newSegment)
+        XCTAssertNil(quality.speed)
+        XCTAssertNil(quality.warning)
+        quality.trackingLost(relocalizing: true)
+        quality.trackingLost(relocalizing: false)
+        frame(0.75)
+        XCTAssertTrue(quality.newSegment)
+        XCTAssertEqual(quality.warning, .drift)
+        frame(1)
+        XCTAssertFalse(quality.newSegment)
+        XCTAssertEqual(quality.speed, 0)
+    }
+
     func testCoverageIgnoresPreviewAndStationaryRepeats() {
         var map = ScanCoverage()
         let camera = SIMD4<Float>(0, 0, 0, 1)

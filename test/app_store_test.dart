@@ -53,7 +53,12 @@ void main() {
     expect(project, isNot(contains('"1,2"')));
     expect(
       File('ios/Runner/PrivacyInfo.xcprivacy').readAsStringSync(),
-      allOf(contains('FileTimestamp'), contains('C617.1')),
+      allOf(
+        contains('FileTimestamp'),
+        contains('C617.1'),
+        contains('NSPrivacyAccessedAPICategoryDiskSpace'),
+        contains('85F4.1'),
+      ),
     );
   });
 
