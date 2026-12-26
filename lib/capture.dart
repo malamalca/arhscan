@@ -42,7 +42,7 @@ class _CaptureState extends State<Capture> with WidgetsBindingObserver {
       if (info?['mode'] == 'saved') {
         message =
             info?['error'] as String? ??
-            'Saved ${info?['name']}. Open Saved Scans to share it.';
+            'Saved ${info?['name']}. Open Saved Scans to view or export it.';
       }
     } on PlatformException {
       message = 'Check Files → On My iPhone → Arhscan for the recording.';
@@ -111,8 +111,22 @@ class _CaptureState extends State<Capture> with WidgetsBindingObserver {
         live = mode == 'recording',
         paused = mode == 'paused';
     final ok = state['tracking'] == true;
-    final hint =
-        failure ?? state['error'] ?? state['hint'] ?? 'Starting LiDAR…';
+    final error = failure ?? state['error'];
+    final coaching = live && ok && error == null;
+    final warning = coaching
+        ? switch (state['warning']) {
+            'motion' => 'Moving too fast. Slow down and turn gently.',
+            'depth' => 'Weak depth. Aim at a nearby matte surface.',
+            'overlap' => 'Low overlap. Bring the previous wall back into view.',
+            'drift' =>
+              'Possible drift. Revisit a familiar corner and check for double edges.',
+            _ => null,
+          }
+        : null;
+    final hint = error ?? warning ?? state['hint'] ?? 'Starting LiDAR…';
+    final speed = state['speed'] as num?;
+    final cells = state['cells'] as int? ?? 0;
+    final multiAngle = state['multiAngle'] as int?;
     final seconds = state['seconds'] ?? 0;
     final time =
         '${(seconds ~/ 60).toString().padLeft(2, "0")}:${(seconds % 60).toString().padLeft(2, "0")}';
@@ -198,10 +212,16 @@ class _CaptureState extends State<Capture> with WidgetsBindingObserver {
                   ),
                   const SizedBox(height: 14),
                   Text(
-                    '${state["frames"] ?? 0} frames   /   ${state["mb"] ?? 0} MB   /   ${state["cells"] ?? 0} cells',
+                    '${state["frames"] ?? 0} frames   /   ${state["mb"] ?? 0} MB   /   $cells cells',
                     textAlign: TextAlign.center,
                     style: const TextStyle(fontSize: 13),
                   ),
+                  if ((live || paused) && cells > 0 && multiAngle != null)
+                    Text(
+                      '${(100 * multiAngle / cells).round()}% of saved cells seen from multiple angles',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 13, color: mint),
+                    ),
                   const Spacer(),
                   Container(
                     padding: const EdgeInsets.all(14),
@@ -212,50 +232,52 @@ class _CaptureState extends State<Capture> with WidgetsBindingObserver {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Text(
-                          hint,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: ok ? Colors.white : Colors.amber,
+                        Semantics(
+                          liveRegion: true,
+                          child: Text(
+                            hint,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: !ok || warning != null || error != null
+                                  ? Colors.amber
+                                  : Colors.white,
+                            ),
                           ),
                         ),
+                        if (coaching && state['depth'] != null) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            [
+                              if (speed != null)
+                                '${speed.toStringAsFixed(2)} m/s',
+                              'Depth ${state['depth']}%',
+                              if (state['overlap'] != null)
+                                'Overlap ${state['overlap']}%',
+                            ].join('   ·   '),
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(fontSize: 13, color: muted),
+                          ),
+                        ],
                         const SizedBox(height: 10),
                         const Wrap(
                           alignment: WrapAlignment.center,
-                          spacing: 14,
+                          spacing: 10,
                           runSpacing: 6,
                           children: [
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.circle, color: mint, size: 10),
-                                SizedBox(width: 5),
-                                Text(
-                                  'Repeated',
-                                  style: TextStyle(fontSize: 13),
-                                ),
-                              ],
-                            ),
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.circle,
-                                  color: Colors.amber,
-                                  size: 10,
-                                ),
-                                SizedBox(width: 5),
-                                Text(
-                                  'First pass',
-                                  style: TextStyle(fontSize: 13),
-                                ),
-                              ],
-                            ),
-                            Text('0.25–5 m', style: TextStyle(fontSize: 13)),
+                            _LegendDot(Color(0xffff6678), 'Gap'),
+                            _LegendDot(Colors.amber, 'First pass'),
+                            _LegendDot(Color(0xff60a5ff), 'Repeat'),
+                            _LegendDot(mint, 'Multi-angle'),
                           ],
                         ),
                         const SizedBox(height: 12),
                         if (mode == 'ready') ...[
+                          const Text(
+                            '0.25–5 m · Move sideways for a second angle.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontSize: 12, color: muted),
+                          ),
+                          const SizedBox(height: 10),
                           SegmentedButton<bool>(
                             showSelectedIcon: false,
                             segments: const [
@@ -327,4 +349,21 @@ class _CaptureState extends State<Capture> with WidgetsBindingObserver {
       ),
     );
   }
+}
+
+class _LegendDot extends StatelessWidget {
+  const _LegendDot(this.color, this.label);
+
+  final Color color;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Icon(Icons.circle, color: color, size: 10),
+      const SizedBox(width: 4),
+      Text(label, style: const TextStyle(fontSize: 12)),
+    ],
+  );
 }

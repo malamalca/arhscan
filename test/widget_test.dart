@@ -46,6 +46,70 @@ void main() {
       expect(pixels, 0xbab1a3ff);
     },
   );
+  testWidgets('Phone viewer orbits, pinches, pans, fits and measures', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final points = Uint8List(32);
+    ByteData.sublistView(points).setFloat32(16, 1, Endian.little);
+    final cloud = Cloud({
+      'points': 2,
+      'frames': 1,
+      'low': [0.0, 0.0, 0.0],
+      'high': [1.0, 0.0, 0.0],
+      'partial': false,
+    }, points);
+    await tester.pumpWidget(
+      MaterialApp(home: Scaffold(body: Viewer(cloud, touch: true))),
+    );
+    final canvas = find.byWidgetPredicate(
+      (w) => w is CustomPaint && w.painter is Projection,
+    );
+    Projection view() =>
+        tester.widget<CustomPaint>(canvas).painter! as Projection;
+    final center = tester.getCenter(canvas);
+    final original = view().yaw;
+    await tester.drag(canvas, const Offset(70, 0));
+    await tester.pump();
+    expect(view().yaw, greaterThan(original));
+    final left = await tester.startGesture(
+      center - const Offset(40, 0),
+      pointer: 1,
+    );
+    final right = await tester.startGesture(
+      center + const Offset(40, 0),
+      pointer: 2,
+    );
+    await left.moveBy(const Offset(-30, 0));
+    await right.moveBy(const Offset(30, 0));
+    await left.moveBy(const Offset(0, 40));
+    await right.moveBy(const Offset(0, 40));
+    await left.up();
+    await right.up();
+    await tester.pump();
+    expect(view().zoom, greaterThan(1));
+    expect(view().shift.dy, closeTo(40, 10));
+    for (final caption in ['Fit', 'Top', 'Height', 'Measure']) {
+      await tester.tap(find.text(caption));
+      await tester.pumpAndSettle();
+    }
+    expect(view().zoom, 1);
+    expect(view().shift, Offset.zero);
+    expect(view().height, true);
+    expect(view().yaw, 0);
+    final middle = tester.getCenter(canvas) + const Offset(0, 8);
+    final dx = view().scale(tester.getSize(canvas)) / 2;
+    await tester.tapAt(middle - Offset(dx, 0));
+    await tester.pump();
+    expect(find.textContaining('second preview point'), findsOneWidget);
+    await tester.tapAt(middle + Offset(dx, 0));
+    await tester.pump();
+    expect(find.textContaining('1000 mm'), findsOneWidget);
+  });
+
   testWidgets('Viewer modes and scaling are accessible', (tester) async {
     final cloud = Cloud({
       'points': 1,

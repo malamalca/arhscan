@@ -1,0 +1,27 @@
+Arhscan records rooms and buildings as colored 3D point clouds with the LiDAR scanner in your iPhone. Everything is processed on the device. There is no account, subscription or upload.
+
+REQUIRES LIDAR
+Scanning works only on iPhone Pro and Pro Max models with a rear LiDAR scanner (iPhone 12 Pro and later).
+
+SCAN WITH GUIDANCE
+• Live colors show gaps, first passes, repeated passes and surfaces seen from several angles
+• Prompts tell you when you move too fast, lose overlap or point at a weak surface
+• Pause and continue within the same area
+• Compact mode saves space. Lossless mode keeps every depth and color sample
+
+INSPECT ON YOUR IPHONE
+• Orbit, zoom and pan the point cloud
+• Switch between captured color and height color
+• View from the top
+• Tap two points for an approximate distance
+
+EXPORT YOUR DATA
+• E57 and LAS for CAD, BIM and point cloud software
+• The original Arhscan recording for later processing
+• Send files with the share sheet or open them in the Files app
+
+PRIVATE BY DESIGN
+Scans stay on your iPhone until you share, copy or back them up. Arhscan collects no data and works offline.
+
+GOOD TO KNOW
+LiDAR range is up to 5 m. Glass, mirrors and shiny or very dark surfaces can leave gaps. Each scan has its own origin and is not georeferenced. Measurements are approximate and do not replace a professional survey. Check important dimensions before you build.

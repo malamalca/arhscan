@@ -3,6 +3,7 @@ import AVFoundation
 import Compression
 import CoreImage
 import Flutter
+import simd
 import UIKit
 
 final class ScannerFactory: NSObject, FlutterPlatformViewFactory {
@@ -125,8 +126,7 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
             case "startLossless" where ok && r.mode == "ready": r.start(compact: false)
             case "pause" where r.mode == "recording": r.mode = "paused"
             case "resume" where ok && r.mode == "paused":
-                r.mode = "recording"
-                r.lastKey = -1
+                r.resume()
             case "stop" where r.active: r.finish(nil)
             case "close" where r.active: r.finish(nil)
             default: break
@@ -146,6 +146,15 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
         case .limited(.excessiveMotion):
             tracking = false
             hint = "Moving too fast. Hold the phone steady."
+        case .limited(.relocalizing):
+            tracking = false
+            hint = "Tracking lost. Return to a familiar corner and hold still."
+        case .limited(.insufficientFeatures):
+            tracking = false
+            hint = "Too little detail. Aim at a textured surface or corner."
+        case .limited(.initializing):
+            tracking = false
+            hint = "Starting tracking. Move slowly across a detailed surface."
         default:
             tracking = false
             hint = "Tracking limited. Return to a detailed area."
@@ -260,19 +269,131 @@ struct RepeatFilter {
     }
 }
 
+// One camera position per keyframe, shared by every 5 cm cell it introduced.
+// Preview frames can read the map but never add evidence to it.
+struct ScanCoverage {
+    enum Level { case unseen, first, repeated, multiAngle }
+    private struct Observation {
+        let anchor: Int
+        var high: Bool
+        var level: Level = .first
+    }
+    static let limit = 600_000
+    private static let maxCosine = cos(Float.pi / 30) // 6 degrees
+    private var cameras: [SIMD4<Float>] = []
+    private var cells: [Cell: Observation] = [:]
+    private(set) var overlapping = 0
+    private(set) var multiAngle = 0
+    var count: Int { cells.count }
+
+    mutating func begin(_ camera: SIMD4<Float>) {
+        cameras.append(camera)
+        overlapping = 0
+    }
+
+    mutating func sample(_ world: SIMD4<Float>, quality: UInt8, write: Bool) -> Level {
+        let key = Cell(world)
+        let frame = cameras.count - 1
+        guard var seen = cells[key] else {
+            guard write, cells.count < Self.limit else { return .unseen }
+            cells[key] = Observation(anchor: frame, high: quality == 2)
+            return .first
+        }
+        guard write else { return seen.level }
+        // Adjacent pixels in a single frame often hit the same cell.
+        if seen.anchor == frame {
+            if !seen.high && quality == 2 {
+                seen.high = true
+                cells[key] = seen
+            }
+            return .first
+        }
+        overlapping += 1
+        if seen.level == .multiAngle { return .multiAngle }
+        let origin = cameras[seen.anchor], current = cameras[frame]
+        var level = Level.repeated
+        if (seen.high || quality == 2) && simd_distance_squared(origin, current) >= 0.01 {
+            // Use one target for both rays. Rotating in place is not parallax.
+            let a = world - origin, b = world - current
+            let cosine = simd_dot(a, b) / sqrt(simd_length_squared(a) * simd_length_squared(b))
+            if cosine <= Self.maxCosine {
+                level = .multiAngle
+                multiAngle += 1
+            }
+        }
+        if seen.level != level {
+            seen.level = level
+            cells[key] = seen
+        }
+        return level
+    }
+}
+
+// Evaluate each stored frame once, independent of Flutter's polling frequency.
+struct ScanQuality {
+    enum Warning: String { case depth, motion, overlap, drift }
+    private var previous: (time: Double, pose: simd_float4x4)?
+    private var candidate: Warning?
+    private var driftUntil = -1.0
+    private(set) var warning: Warning?
+    private(set) var speed: Float?
+    private(set) var overlap: Int?
+    private(set) var depth = 0
+
+    mutating func update(time: Double, pose: simd_float4x4, valid: Int, pixels: Int, shared: Int) {
+        depth = 100 * valid / pixels
+        let old = previous
+        previous = (time, pose)
+        speed = nil
+        overlap = nil
+        var fast = false
+        if let old = old {
+            let dt = time - old.time
+            let distance = simd_distance(pose.columns.3, old.pose.columns.3)
+            // Trace of the relative rotation includes roll as well as pan and tilt.
+            let trace = simd_dot(pose[0], old.pose[0]) + simd_dot(pose[1], old.pose[1])
+                + simd_dot(pose[2], old.pose[2])
+            let angle = acos(max(-1, min(1, (trace - 1) / 2))) * 180 / Float.pi
+            if dt >= 1 || (dt > 0 && distance > 0.5 && distance / Float(dt) > 2.5) {
+                // A missing interval or abrupt pose jump suggests risk, not measured drift.
+                driftUntil = time + 4
+            } else if dt > 0 {
+                let rate = distance / Float(dt)
+                speed = rate
+                fast = rate > 0.65 || angle / Float(dt) > 50
+                if valid > 0 { overlap = 100 * shared / valid }
+            }
+        }
+        let next: Warning?
+        if depth < 15 { next = .depth }
+        else if time < driftUntil { next = .drift }
+        else if fast { next = .motion }
+        else if let overlap = overlap, overlap < 25 { next = .overlap }
+        else { next = nil }
+        // Require two samples for routine changes. Retire a stale warning even
+        // if two different conditions alternate after its cause disappears.
+        if next == .drift || candidate == next {
+            warning = next
+        } else if warning != next && warning != candidate {
+            warning = nil
+        }
+        candidate = next
+    }
+}
+
 // All recording state is confined to the serial worker queue.
 private final class Recording {
     var mode = "ready"
     var active: Bool { mode == "recording" || mode == "paused" }
     var file: URL?
-    var lastKey = -1.0
+    private var lastKey = -1.0
     private var stream: FileHandle?
     private var count = 0
     private var bytes = 0
     private var seconds = 0.0
     private var problem: String?
-    private var cells: [Cell: Int] = [:]
-    private var valid = 0
+    private var coverage = ScanCoverage()
+    private var quality = ScanQuality()
     private var compact = true
     private var filter = RepeatFilter()
 
@@ -280,11 +401,16 @@ private final class Recording {
         var hint = guidance
         if mode == "saved" { hint = "Saved in Files → On My iPhone → Arhscan." }
         else if mode == "paused" && ok { hint = "Paused. Stay near the scanned area." }
-        else if mode == "recording" && ok && valid < 50 { hint = "Too little usable depth. Move closer." }
         var values: [String: Any] = ["mode": mode, "tracking": ok, "hint": hint, "frames": count,
             "seconds": Int(seconds), "mb": String(format: "%.1f", Double(bytes)/1_000_000),
-            "cells": cells.count,
+            "cells": coverage.count, "multiAngle": coverage.multiAngle,
             "name": file?.lastPathComponent ?? ""]
+        if mode == "recording" && ok && lastKey >= 0 {
+            values["depth"] = quality.depth
+            if let speed = quality.speed { values["speed"] = Double(speed) }
+            if let overlap = quality.overlap { values["overlap"] = overlap }
+            if let warning = quality.warning { values["warning"] = warning.rawValue }
+        }
         if let message = problem { values["error"] = message }
         return values
     }
@@ -293,9 +419,15 @@ private final class Recording {
         mode = "ready"
         problem = nil
         filter = RepeatFilter()
-        cells.removeAll(keepingCapacity: false)
-        count = 0; bytes = 0; seconds = 0; lastKey = -1; valid = 0
+        coverage = ScanCoverage()
+        quality = ScanQuality()
+        count = 0; bytes = 0; seconds = 0; lastKey = -1
         file = nil
+    }
+    func resume() {
+        mode = "recording"
+        lastKey = -1
+        quality = ScanQuality()
     }
     func start(compact: Bool) {
         reset()
@@ -363,7 +495,8 @@ private final class Recording {
         var mask = Data(count: w*h*4)
         var pixels = Data(count: write ? w*h*8 : 0)
         if write && compact { filter.begin(count) }
-        valid = 0
+        if write { coverage.begin(pose.columns.3) }
+        var valid = 0
         mask.withUnsafeMutableBytes { (out: UnsafeMutableRawBufferPointer) in
             pixels.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in
                 for v in 0..<h {
@@ -375,6 +508,12 @@ private final class Recording {
                     for u in 0..<w {
                         let d = depths[u], q = quality[u], i = v*w+u
                         let usable = q >= 1 && q <= 2 && d >= 0.25 && d <= 5
+                        // Stipple gaps instead of flooding the camera view with red.
+                        // Lossless still writes the original invalid samples below.
+                        if !usable && (u + v) % 4 == 0 {
+                            let j = i*4
+                            out[j] = 100; out[j+1] = 30; out[j+2] = 40; out[j+3] = 106
+                        }
                         if !usable && (!write || compact) { continue }
                         let local = SIMD4<Float>((Float(u)-cx)*d/fx, (cy-Float(v))*d/fy, -d, 1)
                         let world = pose * local
@@ -391,22 +530,14 @@ private final class Recording {
                         }
                         guard usable else { continue }
                         valid += 1
-                        let key = Cell(world)
-                        // A cell becomes green only on another saved keyframe.
-                        var first = cells[key]
-                        if write {
-                            if let previous = first {
-                                if previous != count { first = -1; cells[key] = -1 }
-                            } else if cells.count < 600_000 {
-                                cells[key] = count
-                                first = count
-                            }
-                        }
-                        guard let firstSeen = first else { continue }
                         let j = i*4
-                        if firstSeen < 0 {
+                        switch coverage.sample(world, quality: q, write: write) {
+                        case .unseen: break
+                        case .multiAngle:
                             out[j] = 9; out[j+1] = 106; out[j+2] = 76; out[j+3] = 110
-                        } else {
+                        case .repeated:
+                            out[j] = 26; out[j+1] = 62; out[j+2] = 108; out[j+3] = 110
+                        case .first:
                             out[j] = 97; out[j+1] = 67; out[j+2] = 9; out[j+3] = 101
                         }
                     }
@@ -418,11 +549,12 @@ private final class Recording {
                 var record = ScanFormat.header(w, h, t, SIMD4<Float>(fx,fy,cx,cy), pose)
                 record.append(ScanFormat.block(pixels))
                 try stream?.write(contentsOf: record)
+                quality.update(time: t, pose: pose, valid: valid, pixels: w*h, shared: coverage.overlapping)
                 if lastKey >= 0 { seconds += min(0.5,t-lastKey) }
                 lastKey = t; bytes += record.count; count += 1
                 if count % 20 == 0 { try stream?.synchronize() }
-                if bytes >= 1_000_000_000 || cells.count >= 600_000 {
-                    finish("Segment saved at the prototype limit. Start another scan for the next area.")
+                if bytes >= 1_000_000_000 || coverage.count >= ScanCoverage.limit {
+                    finish("Scan saved at the size limit. Start another scan for the next area.")
                 }
             } catch { finish("Write stopped. \(error.localizedDescription)") }
         }

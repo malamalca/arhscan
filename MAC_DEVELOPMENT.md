@@ -98,23 +98,27 @@ For frame rate, heat and memory checks, stop the debug session and run `flutter 
 | [lib/main.dart](lib/main.dart) | Selects the capture UI on iOS and the studio on Windows. |
 | [lib/scan_home.dart](lib/scan_home.dart) | Centered home screen. Only New Scan mounts the camera view. |
 | [lib/saved_scans.dart](lib/saved_scans.dart) | File browser, sharing and delete confirmation. |
+| [lib/scan_viewer.dart](lib/scan_viewer.dart) and [lib/scan_preview.dart](lib/scan_preview.dart) | iPhone viewer and preview sampling. |
+| [lib/scan_reader.dart](lib/scan_reader.dart) | Background frame decoding and projection for both preview and export. |
+| [lib/export_screen.dart](lib/export_screen.dart) and [lib/scan_export.dart](lib/scan_export.dart) | iPhone format selection, local E57 and LAS conversion and sharing of original recordings. |
 | [lib/recent_scans.dart](lib/recent_scans.dart) | Local Windows history and file selection. |
 | [lib/capture.dart](lib/capture.dart) | Camera platform view, controls, status polling and messages. |
 | [ios/Runner/AppDelegate.swift](ios/Runner/AppDelegate.swift) | Registers the platform view and handles the saved scan library, sharing and deletion. |
 | [ios/Runner/Scanner.swift](ios/Runner/Scanner.swift) | ARKit session, rendering, tracking gate, recording and overlay. |
 | [ios/Runner/Info.plist](ios/Runner/Info.plist) | Camera usage description, portrait orientation and Files visibility. |
 | [processor/scan.py](processor/scan.py) | Reads frames, projects them into 3D, selects points per voxel and writes E57/PLY. |
-| [lib/studio.dart](lib/studio.dart) and [lib/cloud.dart](lib/cloud.dart) | Windows processor launcher, filters and interactive preview. |
+| [lib/studio.dart](lib/studio.dart) and [lib/cloud.dart](lib/cloud.dart) | Windows processor launcher and filters, shared 3D renderer and touch controls. |
 | [test/capture_test.dart](test/capture_test.dart) | Simulates the native camera channel and exercises capture controls. |
 | [processor/test_scan.py](processor/test_scan.py) | Synthetic round trip, confidence filtering, coordinate axes and truncated files. |
 
 ### Capture behavior to preserve
 
 - The Flutter platform view type is `arhscan/camera`. Each view has a method channel named `arhscan/camera/<viewId>`. Status is polled every 350 ms. Frames stay on the native side.
-- The normal command sequence is `ready → start → recording → pause → paused → resume → recording → stop → saved → close`. **Finish** closes the session and returns to the menu. Stopping while paused is valid. **Saved Scans** uses `arhscan/library` methods `list`, `share` and `delete` independently of the camera. Deletion requires a matching filename, byte count and modification time in the current list.
+- The normal command sequence is `ready → start → recording → pause → paused → resume → recording → stop → saved → close`. **Finish** closes the session and returns to the menu. Stopping while paused is valid. **Saved Scans** uses `arhscan/library` methods `list`, `previewPath`, `share` and `delete` independently of the camera. Preview, export and deletion require a matching filename, byte count and modification time in the current list. For E57 and LAS, `share` also receives a temporary `exportPath` and replies when sharing finishes so Flutter can remove the file.
 - Starting and resuming require recent normal tracking and a depth confidence map. Limited tracking skips frames. A pause keeps the session alive. Backgrounding or interruption can finalize the recording. A zero-frame recording is discarded.
 - A serial worker processes one retained frame at a time. The preview target is up to 20 Hz. Recording accepts frames at least 0.24 s apart. The current elapsed counter sums accepted intervals with a cap, so use a separate timer for performance measurements.
-- The overlay tests a 5 cm grid in world space with medium or high confidence and depth between 0.25 and 5 m. Amber marks one recorded observation. Green means the same cell appeared in a later saved frame. A stationary phone can turn cells green. The visualization reports coverage only.
+- The [coverage overlay](README.md#scanning-quality-assistant) uses a 5 cm grid. Red stripes flag unusable depth. A first observation is amber. A repeat is blue until a later view is at least 10 cm and 6° from the first with high confidence in either view. Only then does the cell turn green. The map uses depth before Compact filtering and updates only on recording keyframes.
+- The initial warning thresholds are 0.65 m/s translation, 50°/s rotation, under 15% usable depth or under 25% overlap with previous coverage. Routine warnings require two consecutive keyframes. A gap of at least one second or a jump over 0.5 m at more than 2.5 m/s flags possible drift for about four seconds. Resume resets motion history. Validate these heuristics on the phone before tuning them.
 - Preview orientation and storage orientation differ. The app rotates both the camera and mask for portrait display. The on-disk depth and sampled RGB stay in sensor orientation. Avoid rotating them a second time during projection.
 - The [v2 recording specification](README.md#arhscan2-format) covers frame compression and repeat filtering. The [v1 specification](README.md#arhscan1-format) defines pixel layout and coordinate transforms. Both versions use the same file extension. The start command for lossless mode is `startLossless`. Compare both modes on the same path and verify that the updated Windows reader opens both files. Preserve existing readers when changing the format.
 
@@ -124,10 +128,13 @@ Use a bright, matte room with a door, a colored item on one side and at least on
 
 | Check | Expected observation |
 | --- | --- |
-| Launch twice from the Home Screen and choose Saved Scans | No camera starts. Tap a recording, dismiss the share sheet and tap Share again. Both times the same original should be available. |
+| Launch twice from the Home Screen and choose Saved Scans | Tap a filename to open the 3D viewer without starting the camera. Check that the export icon opens the same format picker from the viewer and the list. |
+| Export all three formats | Cancel the share sheet and choose a different format. Save E57 and LAS to Files and compare point counts, scale and RGB in CloudCompare. Check that ARHSCAN matches the original byte for byte. |
+| Preview Compact and Lossless recordings | Check orientation and colors. Drag to orbit, pinch to zoom and pan with two fingers. Try Fit, Top, Height and Measure. Back out while loading a long scan and open a different one. |
 | Tap the trash icon for a disposable recording | Cancel keeps the recording. Confirming Delete removes only that recording from Saved Scans and Files. Return to the menu and tap New Scan to open the camera. |
-| Scan an asymmetric corner for 10 seconds | The mask follows visible edges. The frame and file counters rise. Amber areas become green on a repeat pass. |
-| Pause for five seconds and move slightly | The image continues updating. Stored frame count and file size stay fixed. |
+| Hold a corner in view for 10 seconds, then move sideways 0.5 m at a range of 2 m | Amber turns blue when stationary. The sideways pass should turn high confidence areas green. Inspect the multi-angle percentage. |
+| Turn quickly, then return to the same corner | Watch for motion or tracking warnings, followed by recovery. A one second gap in saved frames should prompt a drift check when depth returns. |
+| Pause for five seconds and move slightly | The image continues updating. Frame count, file size and multi-angle percentage stay fixed. Resume should not report drift from the pause. |
 | Resume, sweep through a doorway and return | Recording continues when tracking is normal. Inspect the first wall for double edges later. Finish after about 30–60 seconds. |
 | Finish, share and start a new scan | The finished file remains in **Files → On My iPhone → Arhscan**. A new recording has a separate filename. |
 | Transfer the completed file to Windows | **Open scan** loads the recording. Check the displayed filename, frame count and bounds. No partial-frame warning is expected for a normal stop. |

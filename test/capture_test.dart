@@ -1,7 +1,13 @@
+import 'dart:io';
+
+import 'package:arhscan/cloud.dart';
 import 'package:arhscan/scan_home.dart';
+import 'package:arhscan/scan_viewer.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'scan_fixture.dart';
 
 void main() {
   const library = MethodChannel('arhscan/library');
@@ -33,15 +39,24 @@ void main() {
   }
 
   testWidgets(
-    'Browse saved scans and share repeatedly without starting ARKit',
+    'Tap filename to view in 3D, return and share without starting ARKit',
     (tester) async {
+      final temp = Directory.systemTemp.createTempSync('arhscan');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final file = File('${temp.path}/${scan['name']}')
+        ..writeAsBytesSync(compressedScan);
       final calls = <String>[];
       var empty = true;
       await startHome(tester, (call) async {
         calls.add(call.method);
         if (call.method == 'list') return empty ? [] : [scan];
-        expect(call.arguments, scan['name']);
-        return null;
+        if (call.method == 'previewPath') {
+          expect(call.arguments, scan);
+          return file.path;
+        }
+        expect(call.method, 'share');
+        expect(call.arguments, scan);
+        return true;
       });
       expect(
         tester.getCenter(find.byKey(const ValueKey('scan-menu'))),
@@ -54,11 +69,80 @@ void main() {
       await tap(tester, find.byTooltip('Refresh'));
       expect(find.textContaining('4.0 MB'), findsOneWidget);
       await tap(tester, find.text(scan['name'] as String));
+      expect(find.byType(ScanViewer), findsOneWidget);
+      expect(calls, ['list', 'list', 'previewPath']);
+      // The decoder runs on a real isolate, outside the fake widget clock.
+      for (int i = 0; i < 100 && find.byType(Viewer).evaluate().isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+      expect(find.textContaining('2 preview points'), findsOneWidget);
+      expect(find.byType(Viewer), findsOneWidget);
+      expect(find.byType(UiKitView), findsNothing);
+      await tap(tester, find.byTooltip('Export'));
+      expect(find.text('Export scan'), findsOneWidget);
+      for (final format in ['E57', 'LAS', 'ARHSCAN']) {
+        expect(find.text(format), findsOneWidget);
+      }
+      expect(calls, ['list', 'list', 'previewPath']);
+      await tap(tester, find.text('ARHSCAN'));
+      expect(find.byType(Viewer), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tap(tester, find.byTooltip('Export ${scan['name']}'));
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(calls.last, 'share');
       await tap(tester, find.byIcon(Icons.ios_share));
-      expect(calls, ['list', 'list', 'share', 'share']);
+      await tap(tester, find.text('ARHSCAN'));
+      expect(calls, ['list', 'list', 'previewPath', 'share', 'share']);
       await tester.pageBack();
       await tester.pumpAndSettle();
       expect(find.text('New Scan'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'E57 and LAS share temporary files and clean up after dismissal',
+    (tester) async {
+      final temp = Directory.systemTemp.createTempSync('arhscan');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final source = File('${temp.path}/${scan['name']}')
+        ..writeAsBytesSync(compressedScan);
+      final files = <File>[];
+      final signatures = <String>[];
+      await startHome(tester, (call) async {
+        if (call.method == 'list') return [scan];
+        if (call.method == 'previewPath') return source.path;
+        expect(call.method, 'share');
+        final file = File(call.arguments['exportPath'] as String);
+        signatures.add(String.fromCharCodes(file.readAsBytesSync().take(4)));
+        files.add(file);
+        return false; // Cancel sharing and pick another format.
+      });
+      await tap(tester, find.text('Saved Scans'));
+      await tap(tester, find.byIcon(Icons.ios_share));
+      for (final label in ['E57', 'LAS']) {
+        await tester.tap(find.text(label));
+        await tester.pump();
+        for (
+          int i = 0;
+          i < 100 && find.textContaining('Preparing').evaluate().isNotEmpty;
+          i++
+        ) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
+        expect(find.text('Export scan'), findsOneWidget);
+        expect(files.last.path, endsWith('.${label.toLowerCase()}'));
+        expect(files.last.parent.existsSync(), isFalse);
+      }
+      expect(signatures, ['ASTM', 'LASF']);
+      expect(source.readAsBytesSync(), compressedScan);
     },
   );
 
@@ -116,6 +200,7 @@ void main() {
       await tap(tester, find.text('Delete'));
       expect(find.text('Delete failed'), findsOneWidget);
       await tap(tester, find.byIcon(Icons.ios_share));
+      await tap(tester, find.text('ARHSCAN'));
       expect(find.text('Scan unavailable'), findsOneWidget);
       expect(find.textContaining('No saved scans'), findsOneWidget);
     },
@@ -130,6 +215,7 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       final messenger = tester.binding.defaultBinaryMessenger;
       var tracking = false;
+      String? warning;
       var mode = 'ready';
       final actions = <String>[];
       final channels = <MethodChannel>[];
@@ -160,6 +246,11 @@ void main() {
               'name': 'Room.arhscan',
               'frames': mode == 'ready' ? 0 : 120,
               'cells': 42000,
+              'multiAngle': 10500,
+              'depth': 81,
+              'speed': 0.4,
+              'overlap': 64,
+              'warning': warning,
               'seconds': 31,
               'mb': 48,
               'hint': tracking ? 'Ready' : 'Tracking limited',
@@ -197,7 +288,33 @@ void main() {
       await tick();
       await press('Start scan');
       expect(find.text('REC   00:31'), findsOneWidget);
+      for (final label in ['Gap', 'First pass', 'Repeat', 'Multi-angle']) {
+        expect(find.text(label), findsOneWidget);
+      }
+      expect(find.textContaining('25% of saved cells'), findsOneWidget);
+      expect(find.textContaining('0.40 m/s'), findsOneWidget);
+      expect(find.textContaining('Depth 81%'), findsOneWidget);
+      expect(find.textContaining('Overlap 64%'), findsOneWidget);
+      for (final entry in {
+        'motion': 'Moving too fast',
+        'depth': 'Weak depth',
+        'overlap': 'Low overlap',
+        'drift': 'Possible drift',
+      }.entries) {
+        warning = entry.key;
+        await tick();
+        expect(find.textContaining(entry.value), findsOneWidget);
+      }
+      tracking = false;
+      await tick();
+      expect(find.text('Tracking limited'), findsOneWidget);
+      expect(find.textContaining('Possible drift'), findsNothing);
+      expect(find.textContaining('Overlap 64%'), findsNothing);
+      tracking = true;
       await press('Pause');
+      expect(find.textContaining('Possible drift'), findsNothing);
+      expect(find.textContaining('0.40 m/s'), findsNothing);
+      warning = null;
       tracking = false;
       await tick();
       await press('Resume');

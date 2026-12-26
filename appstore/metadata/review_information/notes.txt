@@ -1,0 +1,16 @@
+Arhscan needs a physical iPhone with a rear LiDAR scanner (iPhone 12 Pro or later Pro / Pro Max model). There is no iOS device capability key for LiDAR, so the app checks for it at runtime. On an iPhone without LiDAR, New Scan shows a message that LiDAR is required and the close button returns to the menu.
+
+No account, sign-in, purchase or network connection is needed. The app has no third-party SDKs, analytics or ads.
+
+How to test:
+1. Tap New Scan and allow camera access.
+2. Point at a well-lit wall or corner 1 to 3 m away until Start scan is enabled. Tap it.
+3. Move slowly sideways for 15 to 30 seconds. Colors on the preview show coverage.
+4. Tap Finish. The app returns to the menu.
+5. Tap Saved Scans and tap the filename. Drag to orbit, pinch to zoom, tap Measure and then two points.
+6. Go back and use the export button beside the filename to create an E57 or LAS file and open the share sheet.
+7. The delete button removes the recording after confirmation.
+
+The privacy policy is under Privacy & About on the first screen.
+
+A demo video recorded on a physical device is attached.

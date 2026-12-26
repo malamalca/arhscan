@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'about.dart';
 import 'capture.dart';
 import 'main.dart';
 import 'saved_scans.dart';
@@ -93,6 +94,20 @@ class _ScanHomeState extends State<ScanHome> {
                     },
                     icon: const Icon(Icons.folder_outlined),
                     label: const Text('Saved Scans'),
+                  ),
+                  const SizedBox(height: 10),
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      foregroundColor: muted,
+                      minimumSize: const Size(0, 44),
+                    ),
+                    onPressed: () {
+                      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(builder: (_) => const About()),
+                      );
+                    },
+                    child: const Text('Privacy & About'),
                   ),
                 ],
               ),

@@ -46,17 +46,21 @@ enum ScanLibrary {
     return entries.sorted { ($0["modified"] as? Int ?? 0) > ($1["modified"] as? Int ?? 0) }
   }
 
-  static func delete(_ scan: [String: Any], in directory: URL) throws -> Bool {
-    // Files can rename or replace a recording while the confirmation is open.
+  static func recording(_ scan: [String: Any], in directory: URL) throws -> URL? {
+    // Files can rename or replace a recording while the library is open.
     guard let name = scan["name"] as? String,
           let bytes = scan["bytes"] as? Int,
           let modified = scan["modified"] as? Int,
           try list(in: directory).contains(where: {
             ($0["name"] as? String) == name && ($0["bytes"] as? Int) == bytes &&
               ($0["modified"] as? Int) == modified
-          }) else { return false }
+          }) else { return nil }
+    return directory.appendingPathComponent(name, isDirectory: false)
+  }
+
+  static func delete(_ scan: [String: Any], in directory: URL) throws -> Bool {
+    guard let url = try recording(scan, in: directory) else { return false }
     // Never recursively delete a directory, even if it replaced the file.
-    let url = directory.appendingPathComponent(name, isDirectory: false)
     if unlink(url.path) != 0 {
       let code = errno
       if code == ENOENT { return false }
@@ -65,11 +69,24 @@ enum ScanLibrary {
     return true
   }
 
+  static func exportFile(_ path: String, for source: URL, in temporary: URL) throws -> URL? {
+    let file = URL(fileURLWithPath: path).standardizedFileURL
+    let folder = file.deletingLastPathComponent()
+    let ext = file.pathExtension
+    guard ["las", "e57"].contains(ext),
+          file.lastPathComponent == source.deletingPathExtension().appendingPathExtension(ext).lastPathComponent,
+          folder.lastPathComponent.hasPrefix("arhscan-export-"),
+          folder.resolvingSymlinksInPath().deletingLastPathComponent().path == temporary.resolvingSymlinksInPath().path
+    else { return nil }
+    let info = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+    guard info.isRegularFile == true, info.isSymbolicLink != true, (info.fileSize ?? 0) > 0 else { return nil }
+    return file
+  }
+
   static func handle(_ call: FlutterMethodCall, reply: @escaping FlutterResult) {
     let method = call.method
-    let name = call.arguments as? String
     let scan = call.arguments as? [String: Any]
-    guard method == "list" || method == "share" || method == "delete" else {
+    guard ["list", "share", "delete", "previewPath"].contains(method) else {
       reply(FlutterMethodNotImplemented)
       return
     }
@@ -77,32 +94,65 @@ enum ScanLibrary {
       do {
         let docs = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
                                                 appropriateFor: nil, create: true)
-        if method == "delete" {
-          let deleted = try delete(scan ?? [:], in: docs)
+        if method == "previewPath" || method == "delete" {
+          let path: String?
+          let success: Bool
+          if method == "previewPath" {
+            path = try recording(scan ?? [:], in: docs)?.path
+            success = path != nil
+          } else {
+            path = nil
+            success = try delete(scan ?? [:], in: docs)
+          }
           DispatchQueue.main.async {
-            if deleted { reply(nil); return }
+            if success { reply(path); return }
             reply(FlutterError(code: "missing", message: "This recording changed or is no longer available.", details: nil))
           }
           return
         }
-        let files = try list(in: docs)
-        DispatchQueue.main.async {
-          if method == "list" { reply(files); return }
-          guard let name = name, files.contains(where: { ($0["name"] as? String) == name }) else {
-            reply(FlutterError(code: "missing", message: "This recording is no longer available.", details: nil))
+        if method == "list" {
+          let files = try list(in: docs)
+          DispatchQueue.main.async { reply(files) }
+          return
+        }
+        guard let scan = scan, let source = try recording(scan, in: docs) else {
+          DispatchQueue.main.async {
+            reply(FlutterError(code: "missing", message: "This recording changed or is no longer available.", details: nil))
+          }
+          return
+        }
+        let item: URL
+        if let path = scan["exportPath"] as? String {
+          guard let file = try exportFile(path, for: source, in: FileManager.default.temporaryDirectory) else {
+            DispatchQueue.main.async {
+              reply(FlutterError(code: "export", message: "The exported file is unavailable.", details: nil))
+            }
             return
           }
+          item = file
+        } else {
+          item = source
+        }
+        DispatchQueue.main.async {
           let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
           guard let root = scenes.first(where: { $0.activationState == .foregroundActive })?.keyWindow?.rootViewController,
                 root.presentedViewController == nil, root.view.window != nil else {
             reply(FlutterError(code: "busy", message: "Close other dialogs and try again.", details: nil))
             return
           }
-          let share = UIActivityViewController(activityItems: [docs.appendingPathComponent(name)], applicationActivities: nil)
+          let share = UIActivityViewController(activityItems: [item], applicationActivities: nil)
           share.popoverPresentationController?.sourceView = root.view
           share.popoverPresentationController?.sourceRect = CGRect(
             x: root.view.bounds.midX, y: root.view.bounds.midY, width: 1, height: 1)
-          root.present(share, animated: true) { reply(nil) }
+          // Keep the temporary file available until the receiving app finishes.
+          share.completionWithItemsHandler = { _, completed, _, error in
+            if let error = error {
+              reply(FlutterError(code: "share", message: error.localizedDescription, details: nil))
+            } else {
+              reply(completed)
+            }
+          }
+          root.present(share, animated: true)
         }
       } catch {
         DispatchQueue.main.async {

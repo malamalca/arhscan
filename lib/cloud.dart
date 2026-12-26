@@ -186,8 +186,9 @@ class PointRenderer {
 }
 
 class Viewer extends StatefulWidget {
-  const Viewer(this.cloud, {super.key});
+  const Viewer(this.cloud, {super.key, this.touch = false});
   final Cloud cloud;
+  final bool touch;
   @override
   State<Viewer> createState() => _ViewerState();
 }
@@ -228,144 +229,223 @@ class _ViewerState extends State<Viewer> {
   }
 
   Offset shift = Offset.zero;
+  double startZoom = 1;
+
+  void orbit(Offset delta) => setState(() {
+    yaw += delta.dx * .008;
+    pitch = (pitch + delta.dy * .008).clamp(-pi / 2, pi / 2);
+  });
+
+  void touchUpdate(ScaleUpdateDetails event) {
+    if (event.pointerCount == 1) {
+      orbit(event.focalPointDelta);
+      return;
+    }
+    final size = viewport.currentContext!.size!;
+    final center = size.center(shift) + const Offset(0, 8);
+    final focal = event.localFocalPoint;
+    final next = (startZoom * event.scale).clamp(.24, 10.0);
+    // Keep the point between the fingers anchored while pinching and panning.
+    setState(() {
+      shift +=
+          focal -
+          center -
+          (focal - event.focalPointDelta - center) * (next / zoom);
+      zoom = next;
+    });
+  }
+
   void adjust(double by) => setState(() => zoom = (zoom * by).clamp(.24, 10.0));
   Widget tool(
     String label,
     IconData icon,
     VoidCallback onTap, {
     bool selected = false,
-  }) => IconButton(
-    tooltip: label,
-    onPressed: onTap,
-    icon: Icon(icon, size: 20, color: selected ? mint : Colors.white),
-  );
-  @override
-  Widget build(BuildContext context) => Stack(
-    fit: StackFit.expand,
-    children: [
-      Listener(
-        onPointerMove: (e) {
-          if (e.buttons == kSecondaryMouseButton) {
-            setState(() => shift += e.delta);
-          }
-        },
-        onPointerSignal: (e) {
-          if (e is PointerScrollEvent) {
-            adjust(exp(-e.scrollDelta.dy * .0015));
-          }
-        },
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapUp: measuring ? pick : null,
-          onPanUpdate: (d) => setState(() {
-            yaw += d.delta.dx * .008;
-            pitch = (pitch + d.delta.dy * .008).clamp(-pi / 2, pi / 2);
-          }),
-          child: CustomPaint(key: viewport, painter: projection),
-        ),
-      ),
-      Positioned(
-        top: 16,
-        left: 16,
-        right: 16,
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: panel,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: line),
+    String? caption,
+  }) {
+    if (widget.touch && caption != null) {
+      return Expanded(
+        child: Tooltip(
+          message: label,
+          child: TextButton(
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              foregroundColor: selected ? mint : Colors.white,
             ),
-            child: Wrap(
-              crossAxisAlignment: WrapCrossAlignment.center,
+            onPressed: onTap,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                tool(
-                  'Orbit view',
-                  Icons.view_in_ar,
-                  () => setState(() {
-                    yaw = .59;
-                    pitch = .43;
-                  }),
-                  selected: pitch != pi / 2,
-                ),
-                tool(
-                  'Top view',
-                  Icons.grid_4x4,
-                  () => setState(() {
-                    yaw = 0;
-                    pitch = pi / 2;
-                  }),
-                  selected: pitch == pi / 2,
-                ),
-                const SizedBox(
-                  width: 8,
-                  height: 20,
-                  child: VerticalDivider(color: line),
-                ),
-                tool(
-                  'Color by height',
-                  Icons.gradient,
-                  () => setState(() {
-                    height = !height;
-                    byScan = false;
-                  }),
-                  selected: height,
-                ),
-                if (widget.cloud.byScan != null)
-                  tool(
-                    'Color by scan',
-                    Icons.layers_outlined,
-                    () => setState(() {
-                      byScan = !byScan;
-                      height = false;
-                    }),
-                    selected: byScan,
-                  ),
-                tool(
-                  'Measure distance',
-                  Icons.straighten,
-                  () => setState(() {
-                    measuring = !measuring;
-                    picks.clear();
-                  }),
-                  selected: measuring,
-                ),
-                tool('Zoom out', Icons.remove, () => adjust(.82)),
-                tool('Zoom in', Icons.add, () => adjust(1.22)),
-                tool(
-                  'Fit cloud',
-                  Icons.center_focus_strong,
-                  () => setState(() {
-                    zoom = 1;
-                    shift = Offset.zero;
-                  }),
+                Icon(icon, size: 23),
+                const SizedBox(height: 4),
+                FittedBox(
+                  child: Text(caption, style: const TextStyle(fontSize: 12)),
                 ),
               ],
             ),
           ),
         ),
+      );
+    }
+    return IconButton(
+      tooltip: label,
+      onPressed: onTap,
+      icon: Icon(icon, size: 20, color: selected ? mint : Colors.white),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final canvas = CustomPaint(key: viewport, painter: projection);
+    final controls = <Widget>[
+      tool(
+        'Orbit view',
+        Icons.view_in_ar,
+        () => setState(() {
+          yaw = .59;
+          pitch = .43;
+        }),
+        selected: pitch != pi / 2,
+        caption: 'Orbit',
       ),
-      Positioned(
-        left: 18,
-        right: 12,
-        bottom: 15,
-        child: IgnorePointer(
-          child: Text(
-            measuring
-                ? (picks.length < 2
-                      ? 'Select ${picks.isEmpty ? "first" : "second"} preview point'
-                      : '${(widget.cloud.distance(picks.first, picks.last) * 1000).round()} mm  ·  3D preview distance  ·  Click to restart')
-                : 'Drag to orbit   /   Right-drag to pan   /   Scroll to zoom',
-            style: TextStyle(
-              color: measuring ? mint : muted,
-              backgroundColor: ink,
-              fontSize: 12,
+      tool(
+        'Top view',
+        Icons.grid_4x4,
+        () => setState(() {
+          yaw = 0;
+          pitch = pi / 2;
+        }),
+        selected: pitch == pi / 2,
+        caption: 'Top',
+      ),
+      const SizedBox(width: 8, height: 20, child: VerticalDivider(color: line)),
+      tool(
+        'Color by height',
+        Icons.gradient,
+        () => setState(() {
+          height = !height;
+          byScan = false;
+        }),
+        selected: height,
+        caption: 'Height',
+      ),
+      if (widget.cloud.byScan != null)
+        tool(
+          'Color by scan',
+          Icons.layers_outlined,
+          () => setState(() {
+            byScan = !byScan;
+            height = false;
+          }),
+          selected: byScan,
+        ),
+      tool(
+        'Measure distance',
+        Icons.straighten,
+        () => setState(() {
+          measuring = !measuring;
+          picks.clear();
+        }),
+        selected: measuring,
+        caption: 'Measure',
+      ),
+      if (!widget.touch) tool('Zoom out', Icons.remove, () => adjust(.82)),
+      if (!widget.touch) tool('Zoom in', Icons.add, () => adjust(1.22)),
+      tool(
+        'Fit cloud',
+        Icons.center_focus_strong,
+        () => setState(() {
+          zoom = 1;
+          shift = Offset.zero;
+        }),
+        caption: 'Fit',
+      ),
+    ];
+    final instruction = measuring
+        ? (picks.length < 2
+              ? 'Select ${picks.isEmpty ? "first" : "second"} preview point'
+              : '${(widget.cloud.distance(picks.first, picks.last) * 1000).round()} mm  ·  3D preview distance  ·  ${widget.touch ? "Tap" : "Click"} to restart')
+        : widget.touch
+        ? 'Drag to orbit · Pinch to zoom · Two fingers to pan'
+        : 'Drag to orbit   /   Right-drag to pan   /   Scroll to zoom';
+    final hint = Text(
+      instruction,
+      textAlign: widget.touch ? TextAlign.center : TextAlign.start,
+      style: TextStyle(
+        color: measuring ? mint : muted,
+        backgroundColor: ink,
+        fontSize: 12,
+      ),
+    );
+    if (widget.touch) {
+      return Column(
+        children: [
+          Expanded(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapUp: measuring ? pick : null,
+              onScaleStart: (_) => startZoom = zoom,
+              onScaleUpdate: touchUpdate,
+              child: SizedBox.expand(child: canvas),
+            ),
+          ),
+          Padding(padding: const EdgeInsets.all(10), child: hint),
+          ColoredBox(
+            color: panel,
+            child: Row(children: controls),
+          ),
+        ],
+      );
+    }
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Listener(
+          onPointerMove: (e) {
+            if (e.buttons == kSecondaryMouseButton) {
+              setState(() => shift += e.delta);
+            }
+          },
+          onPointerSignal: (e) {
+            if (e is PointerScrollEvent) {
+              adjust(exp(-e.scrollDelta.dy * .0015));
+            }
+          },
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapUp: measuring ? pick : null,
+            onPanUpdate: (d) => orbit(d.delta),
+            child: canvas,
+          ),
+        ),
+        Positioned(
+          top: 16,
+          left: 16,
+          right: 16,
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: panel,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: line),
+              ),
+              child: Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: controls,
+              ),
             ),
           ),
         ),
-      ),
-    ],
-  );
+        Positioned(
+          left: 18,
+          right: 12,
+          bottom: 15,
+          child: IgnorePointer(child: hint),
+        ),
+      ],
+    );
+  }
 }
 
 class Projection extends CustomPainter {

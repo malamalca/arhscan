@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'export_screen.dart';
 import 'main.dart';
+import 'scan_viewer.dart';
+
+enum _Action { view, export, delete }
 
 class SavedScans extends StatefulWidget {
   const SavedScans({super.key});
@@ -38,12 +42,35 @@ class _SavedScansState extends State<SavedScans> {
     });
   }
 
-  Future<void> actOnScan(Map scan, {required bool delete}) async {
+  Future<void> exportScan(Map scan) async {
+    final missing = await Navigator.of(
+      context,
+    ).push<String>(MaterialPageRoute(builder: (_) => ExportScreen(scan: scan)));
+    if (!mounted || missing == null) return;
+    refresh();
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(missing)));
+  }
+
+  Future<void> actOnScan(Map scan, _Action action) async {
     if (busy) return;
     final name = scan['name'] as String;
     setState(() => busy = true);
     try {
-      if (delete) {
+      if (action == _Action.view) {
+        final path = await library.invokeMethod<String>('previewPath', scan);
+        if (!mounted || path == null) return;
+        await Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => ScanViewer(
+              name: name,
+              path: path,
+              onExport: () => exportScan(scan),
+            ),
+          ),
+        );
+      } else if (action == _Action.delete) {
         final confirmed = await showDialog<bool>(
           context: context,
           builder: (context) => AlertDialog(
@@ -71,7 +98,7 @@ class _SavedScansState extends State<SavedScans> {
         await library.invokeMethod<void>('delete', scan);
         if (mounted) refresh();
       } else {
-        await library.invokeMethod<void>('share', name);
+        await exportScan(scan);
       }
     } on PlatformException catch (error) {
       if (!mounted) return;
@@ -153,21 +180,37 @@ class _SavedScansState extends State<SavedScans> {
                     fontSize: 15,
                   ),
                 ),
-                subtitle: Text(
-                  '$date · $hour · $mb MB',
-                  style: const TextStyle(color: muted, fontSize: 13),
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '$date · $hour · $mb MB',
+                      style: const TextStyle(color: muted, fontSize: 13),
+                    ),
+                    const SizedBox(height: 4),
+                    const Row(
+                      children: [
+                        Icon(Icons.view_in_ar, size: 15, color: mint),
+                        SizedBox(width: 5),
+                        Text(
+                          'View in 3D',
+                          style: TextStyle(color: mint, fontSize: 13),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
-                onTap: () => actOnScan(scan, delete: false),
+                onTap: busy ? null : () => actOnScan(scan, _Action.view),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     IconButton(
-                      tooltip: 'Share $name',
+                      tooltip: 'Export $name',
                       icon: const Icon(Icons.ios_share),
                       color: mint,
                       onPressed: busy
                           ? null
-                          : () => actOnScan(scan, delete: false),
+                          : () => actOnScan(scan, _Action.export),
                     ),
                     IconButton(
                       tooltip: 'Delete $name',
@@ -175,7 +218,7 @@ class _SavedScansState extends State<SavedScans> {
                       color: Theme.of(context).colorScheme.error,
                       onPressed: busy
                           ? null
-                          : () => actOnScan(scan, delete: true),
+                          : () => actOnScan(scan, _Action.delete),
                     ),
                   ],
                 ),

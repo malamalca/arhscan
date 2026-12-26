@@ -1,0 +1,1 @@
+lidar,point cloud,3d scan,room,building,architecture,survey,bim,as-built,measure,interior,cad

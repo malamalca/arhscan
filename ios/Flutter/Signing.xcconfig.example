@@ -1,0 +1,3 @@
+// Copy to Signing.xcconfig (ignored by git) and enter your 10-character Team ID
+// from https://developer.apple.com/account → Membership details.
+DEVELOPMENT_TEAM = ABCDE12345

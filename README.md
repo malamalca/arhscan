@@ -1,6 +1,6 @@
 # Arhscan 0.1
 
-An offline Flutter prototype for recording short LiDAR segments on iPhone and exporting colored, metric point clouds on Windows. The source includes the iOS capture view and Windows viewer. The Mac is needed for signing, compiling and testing the phone app.
+An offline Flutter prototype for recording and viewing short LiDAR segments on iPhone and exporting colored, metric point clouds on iPhone and Windows. The Mac is needed for signing, compiling and testing the phone app.
 
 ## Continue development on a Mac
 
@@ -14,11 +14,32 @@ bash prepare-mac.sh
 
 For an existing clone, follow the bundle update steps in the Mac development guide. Install over the previous app with the same signing team and bundle identifier to keep local recordings. Xcode's shared Runner scheme uses Release for Run. A Debug installation requires Flutter or Xcode attached on a physical iPhone. Use `flutter run --release` to replace it for standalone use.
 
+To publish the iPhone app, follow the **[App Store release guide](APP_STORE.md)**.
+
 ## On the iPhone
 
 The centered home menu opens with the camera off. **New Scan** opens the camera and requests permission when needed. Choose a capture size and tap **Start scan** to record. The close button leaves preview without recording. **Finish** saves the recording, closes the camera and returns to the menu. Sending the app to the background ends the current segment.
 
-**Saved Scans** lists recordings newest first, with their modification date, time and size. Tap a filename or its share icon to share the original `.arhscan` file again without opening the camera. Tap the trash icon and confirm **Delete** to permanently remove that recording from the phone. Copies you already shared are unaffected. E57 and PLY export remain in the Windows viewer.
+**Saved Scans** lists recordings newest first. Tap a filename to open its 3D preview without starting the camera. Drag with one finger to orbit, pinch to zoom and slide two fingers to pan. **Fit** recenters the scan. Switch between **Top** and **Orbit**, or tap **Height** to toggle between height coloring and captured RGB. **Measure** shows the 3D distance between two tapped preview points. These measurements are approximate.
+
+The phone reads the file locally, keeps medium and high confidence samples from 0.25–5 m and displays up to 80,000 points. A warning appears if the last frame is incomplete. Go back to stop loading or choose another recording. Tap the trash icon and confirm **Delete** to permanently remove that recording from the phone. Copies you already shared are unaffected.
+
+Tap the **Export** icon beside the filename or in the 3D viewer. Choose **E57** or **LAS** for a colored, Z-up point cloud in meters. Both include all usable samples from complete frames, including repeat observations, with the original RGB colors. LAS uses millimeter precision. Choose **ARHSCAN** to keep the original recording for further processing. Use the iOS share sheet to save the file or send it to another app.
+
+## Scanning quality assistant
+
+During recording, follow the prompt above **Pause** and **Finish**. Slow down if you move or turn too fast. If overlap drops, bring a previously scanned surface back into view. If tracking is limited, the recorder skips frames until it recovers. A long gap or sudden camera position jump can trigger **Possible drift**. Revisit a known corner and check for doubled edges. The assistant does not measure or correct drift.
+
+**Depth** is the share of the latest recorded frame with usable depth. **Overlap** is the share of those usable samples that fall in a 5 cm cell seen in an earlier recorded frame. Speed is the distance between camera positions divided by the time between frames. The first frame after starting or resuming has no speed or overlap estimate.
+
+| Overlay | What it means | What to do |
+| --- | --- | --- |
+| Red stripes | Current depth is missing, outside 0.25–5 m or low confidence. | Change distance or angle. |
+| Amber | First recorded view of a cell. | Keep that surface in view as you move. |
+| Blue | Repeated view with insufficient separation or confidence for green. | Move sideways while aiming at the same detail. |
+| Green | A later view differs from the first by at least 10 cm of camera movement and 6° of viewing angle, with high confidence in at least one of those views. | Continue to the next area. |
+
+The percentage above the camera view counts green cells among all observed cells in this recording. It cannot tell how much of the room remains unseen. A clear area may have usable depth that has not yet been recorded. Pausing freezes the coverage history. These indicators guide capture and do not certify measurement accuracy.
 
 ## Capture size
 
@@ -54,9 +75,9 @@ The [alignment notes and field test](ALIGNMENT.md) explain the acceptance checks
 ## First field test
 
 - Start with a matte, well-lit corner, two adjoining rooms and a tape or laser measurement. Place a distinct colored object on the left to check orientation. Leave at least 1 GB of available storage.
-- Wait for tracking. Tap **Start scan**. Sweep slowly, approximately 1–3 m from the wall. Amber marks 5 cm cells observed in one saved frame. Green means a repeat observation, even if the phone was stationary. Neither color certifies accuracy. Unpainted patches have no matching usable current depth.
+- Wait for tracking. Tap **Start scan**. Sweep slowly, approximately 1–3 m from the wall. Hold still briefly, then move sideways while keeping the corner in view. Check the [coverage colors and guidance](#scanning-quality-assistant).
 - **Pause** stops writing while tracking continues. Stay in the same area and resume. Move through a doorway, include the adjoining wall and return to the start. Try 30–60 seconds for the first recording.
-- Tap **Finish**, then **Saved Scans** and choose the recording. Alternatively use Files → On My iPhone → Arhscan. Copy the completed file to Windows using a shared folder or USB file sharing. The app never uploads a scan itself. **New Scan** keeps the previous file.
+- Tap **Finish**, then **Saved Scans** and tap the filename to inspect the scan. Choose **Export → ARHSCAN** to transfer the recording. Alternatively use Files → On My iPhone → Arhscan. Copy the completed file to Windows using a shared folder or USB file sharing. The app never uploads a scan itself. **New Scan** keeps the previous file.
 - Process at 20 mm and 4 m. Compare a known wall length and doorway width to external measurements. Check the return wall for doubling. Save the original recording for future corrections. Do not rely on unvalidated scans for construction dimensions.
 
 ## Scope and limits
@@ -70,7 +91,8 @@ The [alignment notes and field test](ALIGNMENT.md) explain the acceptance checks
 ## Development
 
 - `ios/Runner/Scanner.swift` owns the camera, capture and file writer. `lib/capture.dart` provides Flutter controls.
-- `lib/studio.dart`, `lib/cloud.dart` and `windows/runner/dialogs.h` implement the desktop viewer and file dialogs.
+- `lib/scan_preview.dart` decodes recordings for `lib/scan_viewer.dart` on iPhone. Both platforms use the interactive point renderer in `lib/cloud.dart`.
+- `lib/studio.dart` and `windows/runner/dialogs.h` implement the desktop studio and file dialogs.
 - `processor/scan.py` projects, filters and thins the data. A voxel retains the position of the earliest highest-confidence sample. The command line defaults to `--color balanced`. Use `--color original` to reproduce the original colors.
 
 ```powershell
