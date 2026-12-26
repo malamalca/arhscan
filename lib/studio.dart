@@ -20,7 +20,7 @@ class _StudioState extends State<Studio> {
   ).parent.parent.parent.parent.parent.parent.path;
   Directory? cache;
   String? path, error, busy;
-  int spacing = 20, confidence = 1, range = 4;
+  int spacing = 20, confidence = 1, range = 4, balanced = 1;
   Cloud? cloud;
   late final AppLifecycleListener life;
   bool closing = false;
@@ -118,56 +118,65 @@ class _StudioState extends State<Studio> {
     }
   }
 
-  Future<void> load(String? input, {int? mm, int? q, int? distance}) =>
-      guard('Processing frames', () async {
-        final target = await Directory.systemTemp.createTemp('Arhscan-');
-        final source = input ?? '${target.path}\\Demo.arhscan';
-        final newSpacing = mm ?? spacing,
-            newConfidence = q ?? confidence,
-            newRange = distance ?? range;
-        try {
-          if (input == null) {
-            await run(['demo', source]);
-          }
-          final meta = jsonDecode(
-            await run([
-              'process',
-              source,
-              '--folder',
-              target.path,
-              '--mm',
-              '$newSpacing',
-              '--range',
-              '$newRange',
-              '--confidence',
-              '$newConfidence',
-            ]),
-          );
-          final Uint8List bytes = await File(
-            '${target.path}\\preview.bin',
-          ).readAsBytes();
-          final result = Cloud(meta, bytes);
-          if (!mounted) {
-            return;
-          }
-          final old = cache;
-          setState(() {
-            path = input;
-            cloud = result;
-            cache = target;
-            spacing = newSpacing;
-            confidence = newConfidence;
-            range = newRange;
-          });
-          if (old != null) {
-            await old.delete(recursive: true);
-          }
-        } finally {
-          if (cache != target) {
-            await target.delete(recursive: true);
-          }
-        }
+  Future<void> load(
+    String? input, {
+    int? mm,
+    int? q,
+    int? distance,
+    int? color,
+  }) => guard('Processing frames', () async {
+    final target = await Directory.systemTemp.createTemp('Arhscan-');
+    final source = input ?? '${target.path}\\Demo.arhscan';
+    final newSpacing = mm ?? spacing,
+        newConfidence = q ?? confidence,
+        newRange = distance ?? range,
+        newBalance = color ?? balanced;
+    try {
+      if (input == null) {
+        await run(['demo', source]);
+      }
+      final meta = jsonDecode(
+        await run([
+          'process',
+          source,
+          '--folder',
+          target.path,
+          '--mm',
+          '$newSpacing',
+          '--range',
+          '$newRange',
+          '--confidence',
+          '$newConfidence',
+          '--color',
+          newBalance == 1 ? 'balanced' : 'original',
+        ]),
+      );
+      final Uint8List bytes = await File(
+        '${target.path}\\preview.bin',
+      ).readAsBytes();
+      final result = Cloud(meta, bytes);
+      if (!mounted) {
+        return;
+      }
+      final old = cache;
+      setState(() {
+        path = input;
+        cloud = result;
+        cache = target;
+        spacing = newSpacing;
+        confidence = newConfidence;
+        range = newRange;
+        balanced = newBalance;
       });
+      if (old != null) {
+        await old.delete(recursive: true);
+      }
+    } finally {
+      if (cache != target) {
+        await target.delete(recursive: true);
+      }
+    }
+  });
   Future<void> save(String type) =>
       guard('Exporting ${type.toUpperCase()}', () async {
         final output = await dialogs.invokeMethod<String>(type);
@@ -206,7 +215,7 @@ class _StudioState extends State<Studio> {
     Map<int, String> choices,
     void Function(int) onTap,
   ) => Padding(
-    padding: const EdgeInsets.only(top: 15),
+    padding: const EdgeInsets.only(top: 9),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -288,8 +297,12 @@ class _StudioState extends State<Studio> {
                 style: TextStyle(color: Colors.amber),
               ),
           ],
-          const Divider(height: 34, color: line),
+          const Divider(height: 22, color: line),
           heading('RECONSTRUCTION'),
+          options('Point color', balanced, {
+            1: 'Balanced',
+            0: 'Original',
+          }, (i) => load(path, color: i)),
           options('Voxel spacing', spacing, {
             10: '10 mm',
             20: '20 mm',
@@ -306,7 +319,7 @@ class _StudioState extends State<Studio> {
             1: 'Medium + high',
             2: 'High only',
           }, (i) => load(path, q: i)),
-          const Divider(height: 34, color: line),
+          const Divider(height: 22, color: line),
           FilledButton.icon(
             onPressed: c == null || busy != null ? null : () => save('e57'),
             icon: const Icon(Icons.file_download_outlined),
@@ -336,7 +349,7 @@ class _StudioState extends State<Studio> {
         final view = Stack(
           fit: StackFit.expand,
           children: [
-            if (cloud != null) Viewer(cloud!, key: ObjectKey(cloud)),
+            if (cloud != null) Viewer(cloud!, key: ValueKey(path)),
             if (busy != null)
               ColoredBox(
                 color: ink.withValues(alpha: .76),

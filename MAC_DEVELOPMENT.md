@@ -6,6 +6,17 @@ The Mac builds the iOS app. The Windows application processes recordings and exp
 
 ## 1. Get the code
 
+**Local compression and color update.** This version is supplied as `arhscan.bundle`. GitHub may still hold the previous version. To update a clean existing checkout with the file in Downloads, run these commands from the repository root. Check `git status` first and save any local work, especially Xcode signing changes.
+
+```bash
+git status -sb
+git fetch ~/Downloads/arhscan.bundle main
+git merge --ff-only FETCH_HEAD
+bash prepare-mac.sh
+```
+
+If Git reports diverging commits, keep your changes and inspect `git log --oneline --left-right HEAD...FETCH_HEAD`. A separate clone with `git clone ~/Downloads/arhscan.bundle arhscan-compact` lets you try the update independently. Run the new Runner from Xcode on the phone. Check that the **Compact** and **Lossless** selector appears before starting a scan.
+
 For a new checkout from GitHub, run these commands in the directory where you keep projects.
 
 ```bash
@@ -61,7 +72,7 @@ open ios/Runner.xcworkspace
 1. Connect the unlocked iPhone to the Mac and trust the computer. Enable Developer Mode if prompted. Check that `flutter devices` lists the phone.
 2. In Xcode add your Apple account. Select the blue **Runner** project, then **TARGETS → Runner → Signing & Capabilities**. Enable automatic signing, select your team and replace the example bundle ID with a unique reverse-domain identifier. If Xcode reports signing errors on RunnerTests, use the same team and a distinct test bundle ID.
 3. Select the **Runner** scheme and the physical iPhone. Use **Product → Run** or **⌘R**. Grant camera access. With normal tracking, the camera preview should appear and **Start scan** should become available.
-4. Run **Product → Test** or **⌘U** on the Runner scheme. The [native header test](ios/RunnerTests/RunnerTests.swift) checks the magic bytes and a 96-byte sample frame header against Python-compatible bytes. It does not exercise LiDAR.
+4. Run **Product → Test** or **⌘U** on the Runner scheme. The [native tests](ios/RunnerTests/RunnerTests.swift) check the 96-byte header, compression round trip, checksum and repeat filter. These tests run without exercising LiDAR.
 5. Check `git diff -- ios/Runner.xcodeproj/project.pbxproj` after configuring signing. Review changes before committing. Keep personal development team settings, signing certificates, provisioning profiles and recordings out of shared commits.
 
 For more detail see [Flutter's iOS deployment guide](https://docs.flutter.dev/deployment/ios).
@@ -102,7 +113,7 @@ For frame rate, heat and memory checks, stop the debug session and run `flutter 
 - A serial worker processes one retained frame at a time. The preview target is up to 20 Hz. Recording accepts frames at least 0.24 s apart. The current elapsed counter sums accepted intervals with a cap, so use a separate timer for performance measurements.
 - The overlay tests a 5 cm grid in world space with medium or high confidence and depth between 0.25 and 5 m. Amber marks one recorded observation. Green means the same cell appeared in a later saved frame. A stationary phone can turn cells green. The visualization reports coverage only.
 - Preview orientation and storage orientation differ. The app rotates both the camera and mask for portrait display. The on-disk depth and sampled RGB stay in sensor orientation. Avoid rotating them a second time during projection.
-- [The recording specification](README.md#arhscan1-format) defines the byte layout and coordinate transform. Preserve existing readers when changing it. For incompatible changes use a new version marker, a matching reader and a test fixture. Update the Swift and Python tests together.
+- The [v2 recording specification](README.md#arhscan2-format) covers frame compression and repeat filtering. The [v1 specification](README.md#arhscan1-format) defines pixel layout and coordinate transforms. Both versions use the same file extension. The start command for lossless mode is `startLossless`. Compare both modes on the same path and verify that the updated Windows reader opens both files. Preserve existing readers when changing the format.
 
 ## 5. First real-device acceptance run
 

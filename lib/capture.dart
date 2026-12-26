@@ -15,6 +15,7 @@ class _CaptureState extends State<Capture> {
   Map state = {};
   String? failure;
   bool waiting = false, polling = false;
+  bool compact = true;
   void attach(int id) {
     bridge = MethodChannel('arhscan/camera/$id');
     timer?.cancel();
@@ -213,6 +214,35 @@ class _CaptureState extends State<Capture> {
                             ],
                           ),
                         const SizedBox(height: 12),
+                        if (mode == 'ready') ...[
+                          SegmentedButton<bool>(
+                            showSelectedIcon: false,
+                            segments: const [
+                              ButtonSegment(
+                                value: true,
+                                label: Text('Compact'),
+                              ),
+                              ButtonSegment(
+                                value: false,
+                                label: Text('Lossless'),
+                              ),
+                            ],
+                            selected: {compact},
+                            onSelectionChanged: waiting
+                                ? null
+                                : (selection) =>
+                                      setState(() => compact = selection.first),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            compact
+                                ? 'Reduces repeat points in 1 cm cells'
+                                : 'Keeps every depth and color sample',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(color: muted, fontSize: 12),
+                          ),
+                          const SizedBox(height: 10),
+                        ],
                         if (live || paused)
                           Row(
                             children: [
@@ -261,7 +291,8 @@ class _CaptureState extends State<Capture> {
                           FilledButton.icon(
                             onPressed: waiting || !ok
                                 ? null
-                                : () => call('start'),
+                                : () =>
+                                      call(compact ? 'start' : 'startLossless'),
                             icon: const Icon(Icons.fiber_manual_record),
                             label: const Text('Start scan'),
                           ),

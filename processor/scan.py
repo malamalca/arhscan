@@ -6,10 +6,13 @@ from pathlib import Path
 import struct
 import sys
 import tempfile
+import zlib
 
 import numpy as np
 
 MAGIC = b"ARHSCAN1"
+COMPRESSED = b"ARHSCAN2"
+BLOCK = struct.Struct("<II")
 HEADER = struct.Struct("<IId4f16f")
 PIXEL = np.dtype([("depth", "<f4"), ("confidence", "u1"), ("rgb", "3u1")])
 POINT = np.dtype([("xyz", "<3f4"), ("rgb", "3u1"), ("quality", "u1")])
@@ -18,8 +21,9 @@ MAX_POINTS = 6_000_000
 
 def frames(path):
     with open(path, "rb") as f:
-        if f.read(8) != MAGIC:
-            raise ValueError("Select an Arhscan v1 recording.")
+        magic = f.read(8)
+        if magic not in (MAGIC, COMPRESSED):
+            raise ValueError("Select an Arhscan v1 or v2 recording.")
         while header := f.read(HEADER.size):
             if len(header) != HEADER.size:
                 yield None
@@ -34,11 +38,108 @@ def frames(path):
                     or not np.allclose(pose[:3, :3].T @ pose[:3, :3],
                                        np.eye(3), atol=0.01)):
                 raise ValueError("Invalid frame dimensions, calibration or pose.")
-            pixels = np.fromfile(f, PIXEL, count=w*h)
+            if magic == COMPRESSED:
+                marker = f.read(BLOCK.size)
+                if len(marker) < BLOCK.size:
+                    yield None
+                    return
+                size, checksum = BLOCK.unpack(marker)
+                expected = w*h*PIXEL.itemsize
+                if not 0 < size <= expected:
+                    raise ValueError("Invalid Arhscan frame length.")
+                payload = f.read(size)
+                if len(payload) < size:
+                    yield None
+                    return
+                if size < expected:
+                    codec = zlib.decompressobj(wbits=-15)
+                    try:
+                        payload = codec.decompress(payload, expected+1)
+                    except zlib.error as exc:
+                        raise ValueError("Damaged Arhscan compressed frame.") from exc
+                    if len(payload) != expected or not codec.eof or codec.unused_data:
+                        raise ValueError("Invalid Arhscan compressed frame.")
+                if zlib.adler32(payload) != checksum:
+                    raise ValueError("Arhscan frame checksum mismatch. Recopy the recording.")
+                pixels = np.frombuffer(payload, PIXEL)
+            else:
+                pixels = np.fromfile(f, PIXEL, count=w*h)
             if len(pixels) < w*h:
                 yield None
                 return
             yield pixels.reshape(h, w), pose, (fx, fy, cx, cy)
+
+
+def compact_pixels(image, pose, intrinsics, seen, token):
+    """Reference implementation of the phone's 10 mm repeat filter."""
+    d, q = image["depth"], image["confidence"]
+    valid = (d >= .25) & (d <= 5) & (q >= 1) & (q <= 2)
+    keep = np.zeros_like(valid)
+    keep[::4, ::4] = valid[::4, ::4]  # Keep color calibration samples.
+    if valid.any():
+        points = project(image, pose, intrinsics, 1, 5)
+        ids = cell_ids(points, 10)
+        sorted_ids = np.argsort(ids, kind="stable")
+        # Keep the first sample, a second observation in a different frame,
+        # and a confidence upgrade even if the cell already has both.
+        first = sorted_ids[np.r_[True, np.diff(ids[sorted_ids]) != 0]]
+        high = sorted_ids[points["quality"][sorted_ids] == 2]
+        if len(high):
+            high = high[np.r_[True, np.diff(ids[high]) != 0]]
+        pixel_index = np.flatnonzero(valid)
+        for i in np.union1d(first, high):
+            key = int(ids[i])
+            old = seen.get(key, 0)
+            # Low two bits count observations, bit 2 records high confidence,
+            # remaining bits hold a local per-frame token.
+            previous = old & 3
+            upgrade = not (old & 4) and points["quality"][i] == 2
+            if (previous < 2 and old >> 3 != token) or upgrade:
+                keep.flat[pixel_index[i]] = True
+                seen[key] = (token << 3) | (old & 4) | (4 if upgrade else 0) | min(
+                    2, previous + int(old >> 3 != token))
+    result = np.zeros_like(image)
+    result[keep] = image[keep]
+    return result
+
+
+def compress(src, destination, compact=True):
+    """Convert a finished v1 recording, never overwriting an existing file."""
+    seen = {}
+    with Path(src).open("rb") as headers:
+        if headers.read(8) != MAGIC:
+            raise ValueError("Compression expects an original v1 recording.")
+        with Path(destination).open("xb") as out:
+            try:
+                out.write(COMPRESSED)
+                count = kept = 0
+                for frame in frames(src):
+                    if frame is None:
+                        raise ValueError("The original has an incomplete final frame.")
+                    image, pose, intrinsics = frame
+                    header = headers.read(HEADER.size)
+                    headers.seek(image.nbytes, 1)
+                    if compact:
+                        if count % 48 == 0 or len(seen) >= 500_000:
+                            seen.clear()
+                        image = compact_pixels(image, pose, intrinsics, seen, count+1)
+                    count += 1
+                    kept += int(np.count_nonzero(image["confidence"]))
+                    payload = image.tobytes()
+                    codec = zlib.compressobj(5, zlib.DEFLATED, -15)
+                    body = codec.compress(payload)+codec.flush()
+                    if len(body) >= len(payload):
+                        body = payload
+                    out.write(header)
+                    out.write(BLOCK.pack(len(body), zlib.adler32(payload)))
+                    out.write(body)
+                if not count:
+                    raise ValueError("No complete frames to compress.")
+            except BaseException:
+                out.close()
+                Path(destination).unlink(missing_ok=True)
+                raise
+    return dict(frames=count, retained=kept, bytes=Path(destination).stat().st_size)
 
 
 def project(image, pose, intrinsics, minimum, limit):
@@ -56,22 +157,110 @@ def project(image, pose, intrinsics, minimum, limit):
     return points
 
 
-def reduce_cloud(data, mm):
+def cell_ids(data, mm):
     # Signed cell coordinates in [-2^20, 2^20), packed into 63 bits.
     xyz = np.floor(data["xyz"] * (1000.0/mm)).astype(np.int64) + (1 << 20)
     if xyz.min() < 0 or xyz.max() >= (1 << 21):
         raise ValueError("Coordinates outside the project bounds.")
-    ids = (xyz[:, 0] << 42) | (xyz[:, 1] << 21) | xyz[:, 2]
+    return (xyz[:, 0] << 42) | (xyz[:, 1] << 21) | xyz[:, 2]
+
+
+def exposure_gains(src, minimum, limit):
+    """Estimate RGB gains from matching world cells. Ignore dark and clipped pixels.
+
+    Only small, subsampled views are kept. Links spanning up to 48 keyframes
+    reconnect return passes without comparing every frame with every other.
+    """
+    history, edges = {}, []
+    count = 0
+    for frame in frames(src):
+        if frame is None:
+            break
+        image, pose, intrinsics = frame
+        i = count
+        count += 1
+        stride = max(4, int(np.sqrt(image.size / 3200)))
+        points = project(image[::stride, ::stride], pose,
+                         np.asarray(intrinsics)/stride, minimum, limit)
+        rgb = points["rgb"]
+        useful = (rgb.min(axis=1) > 24) & (rgb.max(axis=1) < 245)
+        if useful.sum() >= 64:
+            keys, ix = np.unique(cell_ids(points[useful], 50), return_index=True)
+            colors = np.log(rgb[useful][ix].astype("f4"))
+            for gap in (1, 3, 7, 12, 20, 32, 40, 48):
+                j = i-gap
+                if j not in history:
+                    continue
+                prior, ref = history[j]
+                _, a, b = np.intersect1d(keys, prior, assume_unique=True, return_indices=True)
+                if len(a) < 64:
+                    continue
+                delta = ref[b] - colors[a]
+                offset = np.median(delta, axis=0)
+                inlier = np.max(np.abs(delta-offset), axis=1) < 0.10
+                if inlier.sum() < max(45, 0.5*len(a)):
+                    continue
+                weight = min(1.0, inlier.sum()/400)
+                edges.append((i, j, weight, *np.median(delta[inlier], axis=0)))
+            history[i] = keys, colors
+        history.pop(i-48, None)
+
+    gains = np.zeros((count, 3))
+    if edges:
+        # Relax the weighted equations gain[i]-gain[j] = log(RGB[j]/RGB[i]).
+        # The weak identity prior anchors disconnected sequences independently.
+        links = np.asarray(edges)
+        left, right = links[:, :2].astype(int).T
+        u, v = np.r_[left, right], np.r_[right, left]
+        weight = np.tile(links[:, 2], 2)
+        delta = np.vstack([links[:, 3:], -links[:, 3:]])
+        degree = np.bincount(u, weights=weight, minlength=count)
+        for ch in range(3):
+            x = gains[:, ch]
+            rhs = np.bincount(u, weights=weight*delta[:, ch], minlength=count)
+            for _ in range(64):
+                neighbours = np.bincount(u, weights=weight*x[v], minlength=count)
+                x[:] = 0.25*x + 0.75*(rhs + neighbours)/(degree + 0.025)
+    return np.exp(np.clip(gains, -0.30, 0.30)).astype("f4")
+
+
+def reduce_cloud(data, mm, weights=None):
+    ids = cell_ids(data, mm)
     # Stable sort puts the earliest high-confidence observation first.
     order = np.argsort((ids.view('u8') << 1) | (2-data['quality']), kind="stable")
     cells = ids[order]
-    return data[order[np.r_[True, cells[1:] != cells[:-1]]]]
+    starts = np.flatnonzero(np.r_[True, cells[1:] != cells[:-1]])
+    result = data[order[starts]]
+    if weights is None:
+        return result
+    # Keep exactly the same geometry. Combine colors only within each voxel,
+    # carrying the weight through chunk merges so a lone late frame cannot dominate.
+    w = weights[order]
+    total = np.add.reduceat(w, starts)
+    for ch in range(3):
+        summed = np.add.reduceat(data["rgb"][:, ch][order] * w, starts)
+        result["rgb"][:, ch] = np.rint(summed / total).clip(0, 255)
+    return result, total
 
 
-def process(src, folder, mm=20, minimum=1, limit=4.0):
+def process(src, folder, mm=20, minimum=1, limit=4.0, color="balanced"):
     if not 5 <= mm <= 100 or not 0.25 < limit <= 5 or minimum not in (1, 2):
         raise ValueError("Invalid filter settings.")
+    if color not in ("balanced", "original"):
+        raise ValueError("Unknown color mode.")
+    gains = exposure_gains(src, minimum, limit) if color == "balanced" else None
     fused = np.empty(0, POINT)
+    weights = np.empty(0, "f4")
+
+    def merge(batches, fused, weights):
+        data = np.concatenate(batches)
+        if gains is None:
+            return reduce_cloud(np.concatenate([fused, data]), mm), weights
+        chunk, w = reduce_cloud(data, mm, data["quality"].astype("f4"))
+        if not len(fused):
+            return chunk, w
+        return reduce_cloud(np.concatenate([fused, chunk]), mm,
+                            np.concatenate([weights, w]))
     batches, count, pending, partial = [], 0, 0, False
     for frame in frames(src):
         if frame is None:
@@ -80,16 +269,19 @@ def process(src, folder, mm=20, minimum=1, limit=4.0):
         count += 1
         data = project(*frame, minimum, limit)
         if len(data):
+            if gains is not None:
+                if count > len(gains):
+                    raise ValueError("Recording changed while loading. Open a finished scan.")
+                data["rgb"] = np.rint(data["rgb"] * gains[count-1]).clip(0, 255)
             batches.append(data)
             pending += len(data)
         if pending >= 1_500_000:
-            chunk = reduce_cloud(np.concatenate(batches), mm)
-            fused = reduce_cloud(np.concatenate([fused, chunk]), mm)
+            fused, weights = merge(batches, fused, weights)
             batches, pending = [], 0
             if len(fused) > MAX_POINTS:
                 raise ValueError("Over 6 million voxels. Increase spacing or split the scan.")
     if pending:
-        fused = reduce_cloud(np.concatenate([fused, *batches]), mm)
+        fused, weights = merge(batches, fused, weights)
     if not len(fused):
         raise ValueError("No complete frames with usable depth. Check range and confidence.")
     if len(fused) > MAX_POINTS:
@@ -190,20 +382,27 @@ def demo(path):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["demo", "process", "export"])
+    parser.add_argument("command", choices=["demo", "process", "export", "compress"])
     parser.add_argument("file", type=Path)
     parser.add_argument("--folder", type=Path)
     parser.add_argument("--mm", type=int, default=20)
     parser.add_argument("--confidence", type=int, default=1)
     parser.add_argument("--range", type=float, default=4)
+    parser.add_argument("--color", choices=("balanced", "original"), default="balanced")
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--lossless", action="store_true")
     args = parser.parse_args()
     if args.command == "demo":
         if args.file.exists():
             raise ValueError("Choose a new demo file.")
         demo(args.file)
+    elif args.command == "compress":
+        if not args.out or args.out.suffix.lower() != ".arhscan":
+            raise ValueError("Specify --out with a new .arhscan filename.")
+        print(json.dumps(compress(args.file, args.out, not args.lossless)))
     elif args.command == "process":
         args.folder.mkdir(exist_ok=True, parents=True)
-        print(json.dumps(process(args.file, args.folder, args.mm, args.confidence, args.range)))
+        print(json.dumps(process(args.file, args.folder, args.mm, args.confidence, args.range, args.color)))
     else:
         print(json.dumps(export(args.folder, args.file)))
 

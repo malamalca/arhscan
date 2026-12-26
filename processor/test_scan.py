@@ -63,6 +63,96 @@ class Pipeline(unittest.TestCase):
         with self.assertRaises(ValueError):
             scan.process(self.file,self.root)
 
+    def test_compressed_repeats_keep_geometry_and_calibration(self):
+        image = np.zeros((32,32),scan.PIXEL)
+        image['depth'] = 1.5
+        image['confidence'] = 1
+        image['rgb'] = [64,120,190]
+        with self.file.open("wb") as out:
+            out.write(scan.MAGIC)
+            for i in range(6):
+                out.write(scan.HEADER.pack(32,32,i,120,120,16,16,*np.eye(4).flat))
+                if i == 3:
+                    image["confidence"] = 2
+                image.tofile(out)
+        compact=self.root/'compact.arhscan'
+        lossless=self.root/'lossless.arhscan'
+        result=scan.compress(self.file,compact)
+        self.assertLess(result['bytes'],self.file.stat().st_size)
+        self.assertEqual(result['frames'],6)
+        self.assertLess(result['retained'],6*1024)
+        decoded=list(scan.frames(compact))
+        self.assertEqual(np.count_nonzero(decoded[2][0]["confidence"]),64)
+        self.assertEqual(np.count_nonzero(decoded[3][0]["confidence"]),1024)
+        scan.compress(self.file,lossless,False)
+        for old,new in zip(scan.frames(self.file),scan.frames(lossless),strict=True):
+            self.assertEqual(old[0].tobytes(),new[0].tobytes())
+            np.testing.assert_array_equal(old[1],new[1])
+        scan.process(self.file,self.root)
+        original=(self.root/'points.bin').read_bytes()
+        scan.process(compact,self.root)
+        self.assertEqual((self.root/'points.bin').read_bytes(),original)
+        with self.assertRaises(FileExistsError):
+            scan.compress(self.file,compact)
+        # A partial final block is recoverable. A damaged block fails explicitly.
+        original=bytearray(compact.read_bytes())
+        compact.write_bytes(original[:-1])
+        info=scan.process(compact,self.root)
+        self.assertTrue(info["partial"])
+        self.assertEqual(info["frames"],5)
+        original[8+scan.HEADER.size+4] ^= 1
+        compact.write_bytes(original)
+        with self.assertRaisesRegex(ValueError,"checksum"):
+            list(scan.frames(compact))
+
+    def test_bounded_v2_decode(self):
+        import zlib
+        header=scan.HEADER.pack(2,2,1,1,1,1,1,*np.eye(4).flat)
+        body=zlib.compress(b'X'*1000,wbits=-15)
+        self.file.write_bytes(scan.COMPRESSED+header+scan.BLOCK.pack(len(body),0)+body)
+        with self.assertRaisesRegex(ValueError,"compressed frame"):
+            list(scan.frames(self.file))
+        pixels=bytes(range(32))
+        self.file.write_bytes(scan.COMPRESSED+header+scan.BLOCK.pack(32,zlib.adler32(pixels))+pixels)
+        self.assertEqual(next(scan.frames(self.file))[0].tobytes(),pixels)
+
+    def test_exposure_balance_preserves_geometry_and_raw_mode(self):
+        size = 64
+        image = np.zeros((size, size), scan.PIXEL)
+        image["depth"] = 2.
+        image["confidence"] = 2
+        with self.file.open("wb") as out:
+            out.write(scan.MAGIC)
+            for i, color in enumerate([[100,110,120], [150,143,156], [77,78,79]]):
+                pose = np.eye(4)
+                if i == 2:
+                    pose[0,3] = 10
+                out.write(scan.HEADER.pack(size,size,i,64,64,32,32,*pose.T.flat))
+                image["rgb"] = color
+                image.tofile(out)
+        gains = scan.exposure_gains(self.file,1,4)
+        np.testing.assert_allclose(gains[0]*[100,110,120],gains[1]*[150,143,156],atol=2)
+        np.testing.assert_allclose(gains[2],1)
+        scan.process(self.file, self.root, color="original")
+        raw=np.fromfile(self.root/"points.bin",scan.POINT)
+        scan.process(self.file, self.root)
+        corrected=np.fromfile(self.root/"points.bin",scan.POINT)
+        np.testing.assert_array_equal(corrected["xyz"],raw["xyz"])
+        near=raw["xyz"][:,0]<5
+        self.assertTrue(np.all(raw["rgb"][near]==[100,110,120]))
+        self.assertTrue(np.all(corrected["rgb"][near] > raw["rgb"][near]))
+        np.testing.assert_array_equal(corrected["rgb"][~near],raw["rgb"][~near])
+
+    def test_weighted_color_and_singleton(self):
+        raw=np.zeros(3,scan.POINT)
+        raw["xyz"][:,0]=[0.001,0.002,0.045]
+        raw["rgb"]=[[0,0,90],[60,30,0],[11,22,33]]
+        raw["quality"]=[1,2,2]
+        data,weights=scan.reduce_cloud(raw,20,raw["quality"].astype('f4'))
+        np.testing.assert_array_equal(data["rgb"],[[40,20,30],[11,22,33]])
+        np.testing.assert_array_equal(data["xyz"],raw["xyz"][[1,2]])
+        np.testing.assert_array_equal(weights,[3,2])
+
 
 if __name__ == "__main__":
     unittest.main()

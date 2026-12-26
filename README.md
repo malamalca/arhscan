@@ -4,15 +4,21 @@ An offline Flutter prototype for recording short LiDAR segments on iPhone and ex
 
 ## Continue development on a Mac
 
-Start with the **[Mac development guide](MAC_DEVELOPMENT.md)** for setup, signing, daily development, the code map, troubleshooting and a real-device acceptance test. With Xcode and Flutter installed, use the following for a new checkout.
+Start with the **[Mac development guide](MAC_DEVELOPMENT.md)** for setup, signing, daily development, the code map, troubleshooting and a real-device acceptance test. The compact recording update is local. For a fresh checkout, put the latest Git bundle in your working directory and run the following with Xcode and Flutter installed.
 
 ```bash
-git clone https://github.com/malamalca/arhscan.git
+git clone ./arhscan.bundle arhscan
 cd arhscan
 bash prepare-mac.sh
 ```
 
-For an existing checkout, update the working tree first and run the script from the repository root. The next milestone is a real iPhone recording that opens on Windows and exports with verified dimensions, orientation and color.
+For an existing clone, follow the bundle update steps in the Mac development guide. Rebuild and install on the phone for compressed capture. Update Windows before transferring new recordings. Existing v1 recordings remain readable.
+
+## Capture size
+
+- **Compact** is the default. It keeps two observations per 10 mm cell from different frames, the first upgrade to high confidence, and a sparse grid of valid pixels for color matching. Redundant samples and readings outside the accepted confidence and 0.25–5 m range are discarded. Reduction happens on the phone before compression. Use this mode for routine room scans.
+- **Lossless** compresses all depth, confidence and RGB samples in each stored keyframe. Choose it for maximum flexibility in reprocessing. Neither mode increases camera resolution.
+- The file extension stays `.arhscan`. Size depends on overlap, motion and detail. The 10 mm capture grid is separate from the desktop output spacing and the 50 mm live coverage display. Always keep an original recording when converting an existing file.
 
 ## Try it on Windows
 
@@ -20,8 +26,9 @@ On the original PC, double-click **Start Arhscan.cmd** in the project folder. Ke
 
 1. Drag to orbit, right-drag to pan and scroll to zoom. The toolbar also offers top view, height coloring and fit.
 2. Select **Open scan** to load an iPhone `.arhscan` file. Changing voxel size, confidence or maximum depth reprocesses the original frames.
-3. Use **Export E57** or **Export binary PLY**. The viewer samples up to 80,000 points and quantizes preview colors. Exports contain the full filtered cloud and RGB bytes. If loading fails, the previous cloud stays selected. Check the displayed name before exporting.
-4. Open the E57 in Archicad or CloudCompare. Check a known length, the vertical axis and the color orientation. Local origin is the AR session's initial camera position. Set project elevation and building orientation separately.
+3. **Point color → Balanced** estimates exposure and tint offsets from overlapping surfaces and blends repeated observations in each voxel. The correction takes a second pass over the recording. **Original** keeps the RGB from the selected sample. Switch between them without losing your viewing angle. Both modes use the same positions and leave the recording unchanged.
+4. Use **Export E57** or **Export binary PLY**. The preview draws up to 80,000 points with 8 bits per RGB channel. Both formats export the full filtered cloud with the selected point colors. Height coloring affects only the preview. If loading fails, the previous cloud stays selected. Check the displayed name before exporting.
+5. Open the E57 in Archicad or CloudCompare. Check a known length, the vertical axis and the color orientation. Local origin is the AR session's initial camera position. Set project elevation and building orientation separately.
 
 On a new Windows machine, install 64-bit Python 3.11 with the py launcher, Flutter (tested with 3.44.7), and Visual Studio C++ desktop build tools. Run **Setup Windows.cmd** once, then **Start Arhscan.cmd**. The setup downloads pinned Python wheels into .venv and builds the Windows release. During development use `flutter run -d windows`.
 
@@ -36,25 +43,33 @@ On a new Windows machine, install 64-bit Python 3.11 with the py launcher, Flutt
 ## Scope and limits
 
 - A single continuous ARKit coordinate system per recording. Multiple files remain separate. No registration, loop closure correction, georeferencing, floor detection or validated building accuracy. An interruption may end the segment. Tracking loss skips frames and can introduce a jump.
-- The capture view uses Core Image and a depth-aligned coverage overlay. Target rates are up to 20 preview frames/s and about four stored frames/s. The writer stops at 1 GB or 600,000 coverage cells. At 256 × 192 depth samples, expect roughly 95 MB/min. The desktop has a six-million-voxel limit. Increase spacing for large files.
+- The capture view uses Core Image and a depth-aligned coverage overlay. Target rates are up to 20 preview frames/s and about four stored frames/s. The writer stops at 1 GB or 600,000 coverage cells. The desktop has a six-million-voxel limit. Increase spacing for large files.
 - This format stores RGB sampled at depth resolution. It does not record full-resolution façade photographs. The 5 m software cutoff is an upper bound. Glass, reflective areas, distant façades and roofs may have large gaps. Photogrammetry is future work.
-- The Windows preview is an orthographic point plot without hidden-surface removal. Overlapping surfaces may show through. Verify exports in a full point cloud viewer. Temporary point files live under the system temp folder during processing. A crash can leave these files behind.
+- The Windows preview sorts points into depth bins and draws distant points first. Gaps may still reveal surfaces behind them. Where frames have little overlap, color correction is limited. Blending can soften edges within a voxel. Temporary point files live under the system temp folder during processing. A crash can leave these files behind.
 - Windows release and synthetic E57 round trip tested. Swift syntax and reference bytes checked on Windows. Xcode compilation, physical LiDAR capture, accuracy, and Archicad interoperability still require testing.
 
 ## Development
 
 - `ios/Runner/Scanner.swift` owns the camera, capture and file writer. `lib/capture.dart` provides Flutter controls.
 - `lib/studio.dart`, `lib/cloud.dart` and `windows/runner/dialogs.h` implement the desktop viewer and file dialogs.
-- `processor/scan.py` projects, filters and thins the data. A voxel retains the earliest highest-confidence sample. No plane smoothing is applied.
+- `processor/scan.py` projects, filters and thins the data. A voxel retains the position of the earliest highest-confidence sample. The command line defaults to `--color balanced`. Use `--color original` to reproduce the original colors.
 
 ```powershell
 flutter analyze
 flutter test
 .\.venv\Scripts\python.exe processor\test_scan.py
 .\.venv\Scripts\python.exe processor\scan.py demo demo.arhscan
+.\.venv\Scripts\python.exe processor\scan.py compress demo.arhscan --out compact.arhscan
+.\.venv\Scripts\python.exe processor\scan.py compress demo.arhscan --out lossless.arhscan --lossless
 .\.venv\Scripts\python.exe processor\scan.py process demo.arhscan --folder scratch --mm 20 --range 4 --confidence 1
 .\.venv\Scripts\python.exe processor\scan.py export demo.e57 --folder scratch
 ```
+
+### ARHSCAN2 format
+
+The eight-byte file signature is `ARHSCAN2`. Each frame uses the v1 calibration and pose header below, then two little-endian UInt32 fields for payload length and Adler-32 of the decoded pixel bytes. The payload is a self-contained raw DEFLATE stream (Apple Compression COMPRESSION_ZLIB or Python zlib with wbits −15). If compression saves no space, payload length equals 8 × width × height and the bytes are uncompressed. The decoder bounds the inflated length and verifies the checksum. An incomplete last frame can be skipped. A damaged complete block is an error.
+
+Compact capture sets discarded pixels to eight zero bytes before compression. Its 10 mm history resets every 48 frames or when the previous frame reached 500,000 cells. The color reference grid uses rows and columns divisible by four. Both capture modes have the same decoded layout. V2 stores no separate mode flag.
 
 ### ARHSCAN1 format
 

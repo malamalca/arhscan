@@ -30,7 +30,7 @@ void main() {
               actions.add(cmd.method);
             }
             mode = switch (cmd.method) {
-              'start' || 'resume' => 'recording',
+              'start' || 'startLossless' || 'resume' => 'recording',
               'pause' => 'paused',
               'stop' => 'saved',
               'new' => 'ready',
@@ -91,6 +91,10 @@ void main() {
       await press('New scan');
       expect(find.text('Start scan'), findsOneWidget);
       expect(actions, ['start', 'pause', 'resume', 'stop', 'share', 'new']);
+      await press('Lossless');
+      await press('Start scan');
+      expect(actions.last, 'startLossless');
+      expect(find.text('Finish'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
     },

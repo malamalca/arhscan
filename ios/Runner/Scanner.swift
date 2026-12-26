@@ -1,5 +1,6 @@
 import ARKit
 import AVFoundation
+import Compression
 import CoreImage
 import Flutter
 import UIKit
@@ -104,7 +105,8 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
             guard let self = self else { return }
             let r = self.capture
             switch action {
-            case "start" where ok && r.mode == "ready": r.start()
+            case "start" where ok && r.mode == "ready": r.start(compact: true)
+            case "startLossless" where ok && r.mode == "ready": r.start(compact: false)
             case "pause" where r.mode == "recording": r.mode = "paused"
             case "resume" where ok && r.mode == "paused":
                 r.mode = "recording"
@@ -170,7 +172,38 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
 }
 
 enum ScanFormat {
-    static let magic = Data("ARHSCAN1".utf8)
+    static let magic = Data("ARHSCAN2".utf8)
+
+    // One raw DEFLATE block per frame. An equal-length payload is uncompressed.
+    // A canceled write can only truncate the last block.
+    static func block(_ pixels: Data) -> Data {
+        precondition(!pixels.isEmpty)
+        var buffer = Data(count: pixels.count)
+        let length = pixels.withUnsafeBytes { (src: UnsafeRawBufferPointer) -> Int in
+            buffer.withUnsafeMutableBytes { (dst: UnsafeMutableRawBufferPointer) -> Int in
+                compression_encode_buffer(
+                    dst.baseAddress!.assumingMemoryBound(to: UInt8.self), dst.count,
+                    src.baseAddress!.assumingMemoryBound(to: UInt8.self), src.count,
+                    nil, COMPRESSION_ZLIB)
+            }
+        }
+        let compressed = length > 0 && length < pixels.count
+        let storedLength = compressed ? length : pixels.count
+        var block = Data(capacity: 8 + storedLength)
+        block.add(UInt32(storedLength))
+        block.add(adler32(pixels))
+        if compressed { block.append(buffer.prefix(length)) }
+        else { block.append(pixels) }
+        return block
+    }
+
+    static func adler32(_ bytes: Data) -> UInt32 {
+        var a: UInt64 = 1, b: UInt64 = 0
+        bytes.withUnsafeBytes { (src: UnsafeRawBufferPointer) in
+            for byte in src { a += UInt64(byte); b += a }
+        }
+        return UInt32((b % 65521) << 16 | (a % 65521))
+    }
 
     static func header(_ width: Int, _ height: Int, _ timestamp: Double,
                        _ intrinsics: SIMD4<Float>, _ pose: simd_float4x4) -> Data {
@@ -184,10 +217,45 @@ enum ScanFormat {
 
 private struct Cell: Hashable {
     let x, y, z: Int32
-    init(_ p: SIMD4<Float>) {
-        x = Int32(floor(p.x * 20))
-        y = Int32(floor(p.y * 20))
-        z = Int32(floor(p.z * 20))
+    init(_ p: SIMD4<Float>, scale: Float = 20) {
+        x = Int32(floor(p.x * scale))
+        y = Int32(floor(p.y * scale))
+        z = Int32(floor(p.z * scale))
+    }
+}
+
+// Keep two independent observations per 1 cm cell and the first high-confidence
+// return. A sparse image grid survives even on repeated passes for color fitting.
+struct RepeatFilter {
+    private struct Observation {
+        var frame: Int
+        var repeats: Int
+        var best: UInt8
+    }
+    private var seen: [Cell: Observation] = [:]
+    private var frame = 0
+
+    mutating func begin(_ index: Int) {
+        if index % 48 == 0 || seen.count >= 500_000 {
+            seen.removeAll(keepingCapacity: true)
+        }
+        frame = index
+    }
+    mutating func keep(_ world: SIMD4<Float>, _ quality: UInt8, _ u: Int, _ v: Int) -> Bool {
+        let key = Cell(world, scale: 100)
+        if var previous = seen[key] {
+            let another = previous.frame != frame && previous.repeats < 2
+            guard another || quality > previous.best else {
+                return u % 4 == 0 && v % 4 == 0
+            }
+            if another { previous.repeats += 1 }
+            previous.frame = frame
+            previous.best = max(previous.best, quality)
+            seen[key] = previous
+        } else {
+            seen[key] = Observation(frame: frame, repeats: 1, best: quality)
+        }
+        return true
     }
 }
 
@@ -204,6 +272,8 @@ private final class Recording {
     private var problem: String?
     private var cells: [Cell: Int] = [:]
     private var valid = 0
+    private var compact = true
+    private var filter = RepeatFilter()
 
     func status(_ ok: Bool, _ guidance: String) -> [String: Any] {
         var hint = guidance
@@ -211,7 +281,8 @@ private final class Recording {
         else if mode == "paused" && ok { hint = "Paused. Stay near the scanned area." }
         else if mode == "recording" && ok && valid < 50 { hint = "Too little usable depth. Move closer." }
         var values: [String: Any] = ["mode": mode, "tracking": ok, "hint": hint, "frames": count,
-            "seconds": Int(seconds), "mb": bytes/1_000_000, "cells": cells.count,
+            "seconds": Int(seconds), "mb": String(format: "%.1f", Double(bytes)/1_000_000),
+            "cells": cells.count,
             "name": file?.lastPathComponent ?? ""]
         if let message = problem { values["error"] = message }
         return values
@@ -220,12 +291,14 @@ private final class Recording {
     func reset() {
         mode = "ready"
         problem = nil
+        filter = RepeatFilter()
         cells.removeAll(keepingCapacity: false)
         count = 0; bytes = 0; seconds = 0; lastKey = -1; valid = 0
         file = nil
     }
-    func start() {
+    func start(compact: Bool) {
         reset()
+        self.compact = compact
         do {
             let docs = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
                                                      appropriateFor: nil, create: true)
@@ -250,6 +323,7 @@ private final class Recording {
             try stream?.close()
         } catch { problem = error.localizedDescription }
         stream = nil
+        filter = RepeatFilter()
         if count > 0 { mode = "saved" }
         else {
             if let url = file { try? FileManager.default.removeItem(at: url) }
@@ -286,15 +360,11 @@ private final class Recording {
         let ds = CVPixelBufferGetBytesPerRow(map), qs = CVPixelBufferGetBytesPerRow(confidence)
         let ys = CVPixelBufferGetBytesPerRowOfPlane(camera,0), us = CVPixelBufferGetBytesPerRowOfPlane(camera,1)
         var mask = Data(count: w*h*4)
-        var record = Data()
-        if write {
-            record = ScanFormat.header(w, h, t, SIMD4<Float>(fx,fy,cx,cy), pose)
-            record.reserveCapacity(96+w*h*8)
-            record.append(Data(count: w*h*8))
-        }
+        var pixels = Data(count: write ? w*h*8 : 0)
+        if write && compact { filter.begin(count) }
         valid = 0
         mask.withUnsafeMutableBytes { (out: UnsafeMutableRawBufferPointer) in
-            record.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in
+            pixels.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in
                 for v in 0..<h {
                     let depths = dp.advanced(by: v*ds).assumingMemoryBound(to: Float.self)
                     let quality = qp.advanced(by: v*qs).assumingMemoryBound(to: UInt8.self)
@@ -303,21 +373,24 @@ private final class Recording {
                     let chroma = uvp.advanced(by: (iy/2)*us).assumingMemoryBound(to: UInt8.self)
                     for u in 0..<w {
                         let d = depths[u], q = quality[u], i = v*w+u
-                        if write {
+                        let usable = q >= 1 && q <= 2 && d >= 0.25 && d <= 5
+                        if !usable && (!write || compact) { continue }
+                        let local = SIMD4<Float>((Float(u)-cx)*d/fx, (cy-Float(v))*d/fy, -d, 1)
+                        let world = pose * local
+                        if write && (!compact || filter.keep(world, q, u, v)) {
                             let ix = (2*u+1)*iw/(2*w)
                             let yy = Int(luma[ix]), cb = Int(chroma[ix & ~1])-128
                             let cr = Int(chroma[(ix & ~1)+1])-128
-                            let j = 96+i*8
+                            let j = i*8
                             raw.storeBytes(of: d, toByteOffset: j, as: Float.self)
                             raw[j+4] = q
                             raw[j+5] = UInt8(clamping: yy + ((359*cr)>>8))
                             raw[j+6] = UInt8(clamping: yy - ((88*cb + 183*cr)>>8))
                             raw[j+7] = UInt8(clamping: yy + ((454*cb)>>8))
                         }
-                        guard q >= 1, d >= 0.25, d <= 5 else { continue }
+                        guard usable else { continue }
                         valid += 1
-                        let local = SIMD4<Float>((Float(u)-cx)*d/fx, (cy-Float(v))*d/fy, -d, 1)
-                        let key = Cell(pose * local)
+                        let key = Cell(world)
                         // A cell becomes green only on another saved keyframe.
                         var first = cells[key]
                         if write {
@@ -341,6 +414,8 @@ private final class Recording {
         }
         if write {
             do {
+                var record = ScanFormat.header(w, h, t, SIMD4<Float>(fx,fy,cx,cy), pose)
+                record.append(ScanFormat.block(pixels))
                 try stream?.write(contentsOf: record)
                 if lastKey >= 0 { seconds += min(0.5,t-lastKey) }
                 lastKey = t; bytes += record.count; count += 1

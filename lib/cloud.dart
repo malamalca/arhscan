@@ -26,51 +26,142 @@ class Cloud {
         ).reduce((a, b) => a + b),
       ),
     );
-    final colors = <int, List<double>>{}, levels = <int, List<double>>{};
-    for (int i = 0; i < bytes.length; i += 16) {
-      final x = raw.getFloat32(i, Endian.little) - center[0];
-      final y = raw.getFloat32(i + 4, Endian.little) - center[1];
-      final z = raw.getFloat32(i + 8, Endian.little) - center[2];
-      final rgb =
-          0xff101010 |
-          ((bytes[i + 12] & 224) << 16) |
-          ((bytes[i + 13] & 224) << 8) |
-          (bytes[i + 14] & 224);
-      final height =
-          ((z + center[2] - low[2]) / max(.001, high[2] - low[2]) * 48).round();
-      for (final list in [
-        colors.putIfAbsent(rgb, () => []),
-        levels.putIfAbsent(height, () => []),
-      ]) {
-        list
-          ..add(x)
-          ..add(y)
-          ..add(z);
+
+    final n = bytes.length ~/ 16;
+    xyz = Float32List(n * 3);
+    rgb = Int32List(n);
+    gradient = Int32List(n);
+    final ramp = List.generate(
+      49,
+      (i) => HSVColor.fromAHSV(1, 212 - i * 3.4, .62, .97).toColor().toARGB32(),
+    );
+    for (int i = 0; i < n; i++) {
+      final base = i * 16;
+      for (int axis = 0; axis < 3; axis++) {
+        xyz[i * 3 + axis] =
+            raw.getFloat32(base + axis * 4, Endian.little) - center[axis];
       }
+      rgb[i] =
+          0xff000000 |
+          (bytes[base + 12] << 16) |
+          (bytes[base + 13] << 8) |
+          bytes[base + 14];
+      final t =
+          (xyz[i * 3 + 2] + center[2] - low[2]) / max(.001, high[2] - low[2]);
+      gradient[i] = ramp[(t * 48).round().clamp(0, 48)];
     }
-    groups = colors.entries.map((e) => Batch(Color(e.key), e.value)).toList();
-    gradient = levels.entries
-        .map(
-          (e) => Batch(
-            HSVColor.fromAHSV(1, 212 - e.key * 3.4, .62, .97).toColor(),
-            e.value,
-          ),
-        )
-        .toList();
+    renderer = PointRenderer(n);
   }
   final int frames, count;
   final bool partial;
   final List<double> low, high;
   late final double span;
-  late final List<Batch> groups, gradient;
+  late final Float32List xyz;
+  late final Int32List rgb, gradient;
+  late final PointRenderer renderer;
 }
 
-class Batch {
-  Batch(this.color, List<double> p)
-    : xyz = Float32List.fromList(p),
-      xy = Float32List(p.length ~/ 3 * 2);
-  final Color color;
-  final Float32List xyz, xy;
+/// Bucket-sort far to near in linear time. Each square has one exact ARGB
+/// color. A bounded vertex batch keeps all four indices within Uint16.
+class PointRenderer {
+  static const _bins = 2048;
+  static const _batch = 8192;
+  final Float32List _xy;
+  final Uint16List _depth;
+  final Uint32List _order;
+  final _starts = Uint32List(_bins);
+  final _vertices = Float32List(_batch * 8);
+  final _colors = Int32List(_batch * 4);
+  final _indices = Uint16List(_batch * 6);
+
+  PointRenderer(int n)
+    : _xy = Float32List(n * 2),
+      _depth = Uint16List(n),
+      _order = Uint32List(n) {
+    for (int i = 0; i < _batch; i++) {
+      final base = i * 4;
+      for (int j = 0; j < 6; j++) {
+        _indices[i * 6 + j] = base + const [0, 1, 2, 0, 2, 3][j];
+      }
+    }
+  }
+
+  void draw(
+    Canvas canvas,
+    Size size,
+    Cloud cloud,
+    Int32List colors,
+    double yaw,
+    double pitch,
+    double scale,
+    double ox,
+    double oy,
+  ) {
+    final x = cloud.xyz;
+    final a = cos(yaw), b = sin(yaw), c = cos(pitch), d = sin(pitch);
+    final radius = (scale * cloud.span / 540).clamp(.7, 2.0);
+    _starts.fillRange(0, _bins, 0);
+    int visible = 0;
+    for (int i = 0; i < colors.length; i++) {
+      final j = 3 * i;
+      final side = x[j] * a - x[j + 1] * b;
+      final forward = x[j] * b + x[j + 1] * a;
+      final px = ox + scale * side;
+      final py = oy - scale * (forward * d + x[j + 2] * c);
+      if (px < -radius ||
+          py < -radius ||
+          px > size.width + radius ||
+          py > size.height + radius) {
+        _depth[i] = _bins;
+        continue;
+      }
+      _xy[i * 2] = px;
+      _xy[i * 2 + 1] = py;
+      final z = forward * c - x[j + 2] * d;
+      final bin = ((.5 - z / cloud.span) * (_bins - 1)).round().clamp(
+        0,
+        _bins - 1,
+      );
+      _depth[i] = bin;
+      _starts[bin]++;
+      visible++;
+    }
+    var cursor = 0;
+    for (int i = 0; i < _bins; i++) {
+      final n = _starts[i];
+      _starts[i] = cursor;
+      cursor += n;
+    }
+    for (int i = 0; i < colors.length; i++) {
+      if (_depth[i] != _bins) {
+        _order[_starts[_depth[i]]++] = i;
+      }
+    }
+    final brush = Paint()..isAntiAlias = false;
+    for (int first = 0; first < visible; first += _batch) {
+      final n = min(visible - first, _batch);
+      for (int i = 0; i < n; i++) {
+        final id = _order[first + i];
+        final px = _xy[id * 2], py = _xy[id * 2 + 1];
+        final k = i * 8;
+        _vertices[k] = _vertices[k + 6] = px - radius;
+        _vertices[k + 2] = _vertices[k + 4] = px + radius;
+        _vertices[k + 1] = _vertices[k + 3] = py - radius;
+        _vertices[k + 5] = _vertices[k + 7] = py + radius;
+        final m = 4 * i;
+        _colors[m] = _colors[m + 1] = _colors[m + 2] = _colors[m + 3] =
+            colors[id];
+      }
+      final vertices = ui.Vertices.raw(
+        ui.VertexMode.triangles,
+        Float32List.sublistView(_vertices, 0, n * 8),
+        colors: Int32List.sublistView(_colors, 0, n * 4),
+        indices: Uint16List.sublistView(_indices, 0, n * 6),
+      );
+      canvas.drawVertices(vertices, BlendMode.dst, brush);
+      vertices.dispose();
+    }
+  }
 }
 
 class Viewer extends StatefulWidget {
@@ -226,18 +317,17 @@ class Projection extends CustomPainter {
         grid,
       );
     }
-    final brush = Paint()
-      ..strokeWidth = (s * cloud.span / 270).clamp(1.4, 4.0)
-      ..strokeCap = StrokeCap.round
-      ..isAntiAlias = false;
-    for (final g in height ? cloud.gradient : cloud.groups) {
-      final f = g.xyz, p = g.xy;
-      for (int i = 0, j = 0; i < f.length; i += 3, j += 2) {
-        p[j] = ox + s * (f[i] * c - f[i + 1] * a);
-        p[j + 1] = oy - s * ((f[i] * a + f[i + 1] * c) * b + f[i + 2] * d);
-      }
-      canvas.drawRawPoints(ui.PointMode.points, p, brush..color = g.color);
-    }
+    cloud.renderer.draw(
+      canvas,
+      size,
+      cloud,
+      height ? cloud.gradient : cloud.rgb,
+      yaw,
+      pitch,
+      s,
+      ox,
+      oy,
+    );
     if (size.width > 490) {
       final unit = pow(10, (log(115 / s) / ln10).floor()).toDouble();
       final length = unit * s;
