@@ -313,6 +313,7 @@ def reconstruct(sources, folder, mm, minimum, limit, color):
         raise ValueError("Over 6 million voxels. Increase spacing or split the scan.")
     if tagged:
         # Preserve the 16-byte export layout without allocating another full cloud.
+        fused["source"].tofile(folder / "point-sources.bin")
         with (folder / "points.bin").open("wb") as stream:
             for start in range(0, len(fused), 100_000):
                 block = fused[start:start+100_000]

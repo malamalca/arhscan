@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'cloud.dart';
 import 'clip_panel.dart';
+import 'desktop_preview.dart';
 import 'alignment.dart';
 import 'main.dart';
 import 'recent_scans.dart';
@@ -24,12 +25,14 @@ class _StudioState extends State<Studio> {
   Directory? cache;
   String? path, error, busy;
   int spacing = 20, confidence = 1, range = 4, balanced = 1;
+  int previewLimit = defaultPreviewPoints;
   Cloud? cloud;
   ClipBox? clip;
   int clipAxis = 2;
   bool editClip = false, exportClip = false;
   ScanSet? aligned, retry;
-  Map<String, dynamic>? report;
+  Map<String, dynamic>? metadata;
+  Map<String, dynamic>? get report => metadata?['alignment'];
   late final AppLifecycleListener life;
   bool closing = false;
   final recent = RecentScans.forUser();
@@ -208,13 +211,12 @@ class _StudioState extends State<Studio> {
           newBalance == 1 ? 'balanced' : 'original',
         ], script: scans == null ? 'scan' : 'align'),
       );
-      final Uint8List bytes = await File(
-        '${target.path}\\preview.bin',
-      ).readAsBytes();
-      final ids = scans != null && scans.files.length > 1
-          ? await File('${target.path}\\sources.bin').readAsBytes()
-          : null;
-      final result = Cloud(meta, bytes, sources: ids);
+      final result = await loadDesktopPreview(
+        target,
+        meta,
+        previewLimit,
+        tagged: (scans?.files.length ?? 0) > 1,
+      );
       if (!mounted) {
         return;
       }
@@ -232,7 +234,7 @@ class _StudioState extends State<Studio> {
         }
         path = input;
         aligned = scans;
-        report = meta['alignment'];
+        metadata = meta;
         retry = null;
         cloud = result;
         cache = target;
@@ -263,6 +265,27 @@ class _StudioState extends State<Studio> {
       }
     }
   });
+  Future<void> changePreview(int limit) => guard('Loading preview', () async {
+    final current = cloud!;
+    if (previewSize(current.count, limit) == current.rgb.length) {
+      setState(() => previewLimit = limit);
+      return;
+    }
+    final next = await loadDesktopPreview(
+      cache!,
+      metadata!,
+      limit,
+      tagged: current.byScan != null,
+    );
+    if (!mounted) return;
+    final nextClip = clip!.rebase(next);
+    setState(() {
+      cloud = next;
+      clip = nextClip;
+      previewLimit = limit;
+    });
+  });
+
   Future<void> save(String type) => guard(
     'Exporting ${type.toUpperCase()}',
     () async {
@@ -398,6 +421,17 @@ class _StudioState extends State<Studio> {
                 'Incomplete last frame skipped.',
                 style: TextStyle(color: Colors.amber),
               ),
+            options(
+              'Preview points  ·  ${number(c.rgb.length)} loaded',
+              previewLimit,
+              {
+                defaultPreviewPoints: '80k',
+                250000: '250k',
+                1000000: '1M',
+                0: 'All',
+              },
+              changePreview,
+            ),
           ],
           const SizedBox(height: 12),
           OutlinedButton.icon(
@@ -459,6 +493,7 @@ class _StudioState extends State<Studio> {
             0: 'Original',
           }, (i) => load(path, scans: aligned, color: i)),
           options('Voxel spacing', spacing, {
+            5: '5 mm',
             10: '10 mm',
             20: '20 mm',
             30: '30 mm',

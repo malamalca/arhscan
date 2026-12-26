@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -192,13 +193,16 @@ class PointRenderer {
     double ox,
     double oy, {
     Uint8List? mask,
+    bool navigating = false,
   }) {
     final x = cloud.xyz;
     final a = cos(yaw), b = sin(yaw), c = cos(pitch), d = sin(pitch);
     final radius = (scale * cloud.span / 540).clamp(.7, 2.0);
     _starts.fillRange(0, _bins, 0);
     int visible = 0;
-    for (int i = 0; i < colors.length; i++) {
+    // Both passes must visit the same subset. Restore every point once idle.
+    final stride = navigating ? max(1, colors.length ~/ 80000) : 1;
+    for (int i = 0; i < colors.length; i += stride) {
       if (mask != null && mask[i] == 0) {
         _depth[i] = _bins;
         continue;
@@ -232,7 +236,7 @@ class PointRenderer {
       _starts[i] = cursor;
       cursor += n;
     }
-    for (int i = 0; i < colors.length; i++) {
+    for (int i = 0; i < colors.length; i += stride) {
       if (_depth[i] != _bins) {
         _order[_starts[_depth[i]]++] = i;
       }
@@ -286,13 +290,32 @@ class _ViewerState extends State<Viewer> {
   bool byScan = false, measuring = false;
   final picks = <int>[];
   final viewport = GlobalKey();
+  Timer? _redraw;
+
+  void _navigating() {
+    if (widget.touch || widget.cloud.rgb.length < 160000) return;
+    _redraw?.cancel();
+    _redraw = Timer(const Duration(milliseconds: 150), () {
+      setState(() => _redraw = null);
+    });
+  }
+
+  @override
+  void dispose() {
+    _redraw?.cancel();
+    super.dispose();
+  }
+
   @override
   void didUpdateWidget(Viewer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.cloud != oldWidget.cloud) {
+      _redraw?.cancel();
+      _redraw = null;
       picks.clear();
       if (widget.cloud.byScan == null) byScan = false;
     } else if (widget.clip != oldWidget.clip) {
+      _navigating();
       final mask = widget.clip?.mask;
       if (mask != null && picks.any((i) => mask[i] == 0)) picks.clear();
     }
@@ -307,6 +330,7 @@ class _ViewerState extends State<Viewer> {
     shift,
     byScan: byScan,
     picks: picks,
+    navigating: _redraw != null,
     clip: widget.clip,
     guideAxis: widget.guideAxis,
   );
@@ -324,6 +348,7 @@ class _ViewerState extends State<Viewer> {
   double startZoom = 1;
 
   void orbit(Offset delta) => setState(() {
+    _navigating();
     yaw += delta.dx * .008;
     pitch = (pitch + delta.dy * .008).clamp(-pi / 2, pi / 2);
   });
@@ -347,7 +372,10 @@ class _ViewerState extends State<Viewer> {
     });
   }
 
-  void adjust(double by) => setState(() => zoom = (zoom * by).clamp(.24, 10.0));
+  void adjust(double by) => setState(() {
+    _navigating();
+    zoom = (zoom * by).clamp(.24, 10.0);
+  });
   Widget tool(
     String label,
     IconData icon,
@@ -513,7 +541,10 @@ class _ViewerState extends State<Viewer> {
         Listener(
           onPointerMove: (e) {
             if (e.buttons == kSecondaryMouseButton) {
-              setState(() => shift += e.delta);
+              setState(() {
+                _navigating();
+                shift += e.delta;
+              });
             }
           },
           onPointerSignal: (e) {
@@ -576,6 +607,7 @@ class Projection extends CustomPainter {
     this.height,
     this.shift, {
     this.byScan = false,
+    this.navigating = false,
     this.picks = const [],
     this.clip,
     this.guideAxis,
@@ -586,6 +618,7 @@ class Projection extends CustomPainter {
   final double yaw, pitch, zoom;
   final bool height;
   final bool byScan;
+  final bool navigating;
   final List<int> picks;
   final Offset shift;
   double scale(Size size) =>
@@ -657,6 +690,7 @@ class Projection extends CustomPainter {
       ox,
       oy,
       mask: clip?.mask,
+      navigating: navigating,
     );
     final axis = guideAxis, planes = clip?.centered;
     // Face-on outlines coincide and can obscure the actual section edges.

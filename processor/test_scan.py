@@ -33,6 +33,19 @@ class Pipeline(unittest.TestCase):
                 np.testing.assert_array_equal(saved["color"+color], raw["rgb"][:,i])
         print("Round trip:", info)
 
+    def test_fine_spacing_and_full_scan_ids(self):
+        scan.demo(self.file)
+        default = scan.process(self.file, self.root, color="original")
+        # Two copies have the same depth and confidence. The first wins.
+        info = scan.reconstruct([(self.file, None)] * 2, self.root, 5, 1, 4, "original")
+        self.assertGreater(info["points"], max(80000, default["points"]))
+        self.assertEqual((self.root / "preview.bin").stat().st_size, 80000 * 16)
+        self.assertEqual((self.root / "sources.bin").stat().st_size, 80000 * 2)
+        ids = np.fromfile(self.root / "point-sources.bin", "<u2")
+        self.assertEqual(len(ids), info["points"])
+        self.assertTrue((ids == 0).all())
+        self.assertEqual((self.root / "points.bin").stat().st_size, len(ids) * 16)
+
     def test_axes_confidence_and_partial(self):
         pose = np.eye(4)
         pose[:3,3] = [1,2,3]
