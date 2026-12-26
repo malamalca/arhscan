@@ -4,6 +4,36 @@ import Compression
 @testable import Runner
 
 final class RunnerTests: XCTestCase {
+    func testLibraryDeletesOnlyTheListedRecording() throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: folder) }
+        let scan = folder.appendingPathComponent("Room.arhscan")
+        let other = folder.appendingPathComponent("Other.arhscan")
+        let link = folder.appendingPathComponent("Link.arhscan")
+        let data = Data(repeating: 1, count: 150)
+        try data.write(to: scan)
+        try data.write(to: other)
+        try files.createSymbolicLink(at: link, withDestinationURL: other)
+        let rows = try ScanLibrary.list(in: folder)
+        XCTAssertEqual(rows.count, 2)
+        var entry = try XCTUnwrap(rows.first { ($0["name"] as? String) == "Room.arhscan" })
+        for invalid in ["../Room.arhscan", "Link.arhscan", "Other.txt"] {
+            entry["name"] = invalid
+            XCTAssertFalse(try ScanLibrary.delete(entry, in: folder))
+        }
+        entry["name"] = "Room.arhscan"
+        try Data(repeating: 2, count: 160).write(to: scan)
+        XCTAssertFalse(try ScanLibrary.delete(entry, in: folder))
+        let updated = try ScanLibrary.list(in: folder)
+        let current = try XCTUnwrap(updated.first { ($0["name"] as? String) == "Room.arhscan" })
+        XCTAssertTrue(try ScanLibrary.delete(current, in: folder))
+        XCTAssertFalse(files.fileExists(atPath: scan.path))
+        XCTAssertFalse(try ScanLibrary.delete(current, in: folder))
+        XCTAssertEqual(try Data(contentsOf: other), data)
+    }
+
     func testLibraryListsRecordingsWithoutCamera() throws {
         let files = FileManager.default
         let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)

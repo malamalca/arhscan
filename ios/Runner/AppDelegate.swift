@@ -1,3 +1,4 @@
+import Darwin
 import Flutter
 import UIKit
 
@@ -45,10 +46,30 @@ enum ScanLibrary {
     return entries.sorted { ($0["modified"] as? Int ?? 0) > ($1["modified"] as? Int ?? 0) }
   }
 
+  static func delete(_ scan: [String: Any], in directory: URL) throws -> Bool {
+    // Files can rename or replace a recording while the confirmation is open.
+    guard let name = scan["name"] as? String,
+          let bytes = scan["bytes"] as? Int,
+          let modified = scan["modified"] as? Int,
+          try list(in: directory).contains(where: {
+            ($0["name"] as? String) == name && ($0["bytes"] as? Int) == bytes &&
+              ($0["modified"] as? Int) == modified
+          }) else { return false }
+    // Never recursively delete a directory, even if it replaced the file.
+    let url = directory.appendingPathComponent(name, isDirectory: false)
+    if unlink(url.path) != 0 {
+      let code = errno
+      if code == ENOENT { return false }
+      throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+    }
+    return true
+  }
+
   static func handle(_ call: FlutterMethodCall, reply: @escaping FlutterResult) {
     let method = call.method
     let name = call.arguments as? String
-    guard method == "list" || method == "share" else {
+    let scan = call.arguments as? [String: Any]
+    guard method == "list" || method == "share" || method == "delete" else {
       reply(FlutterMethodNotImplemented)
       return
     }
@@ -56,6 +77,14 @@ enum ScanLibrary {
       do {
         let docs = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
                                                 appropriateFor: nil, create: true)
+        if method == "delete" {
+          let deleted = try delete(scan ?? [:], in: docs)
+          DispatchQueue.main.async {
+            if deleted { reply(nil); return }
+            reply(FlutterError(code: "missing", message: "This recording changed or is no longer available.", details: nil))
+          }
+          return
+        }
         let files = try list(in: docs)
         DispatchQueue.main.async {
           if method == "list" { reply(files); return }

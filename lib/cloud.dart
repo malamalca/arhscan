@@ -4,9 +4,10 @@ import 'dart:ui' as ui;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'main.dart';
+import 'alignment.dart';
 
 class Cloud {
-  Cloud(Map<String, dynamic> info, Uint8List bytes)
+  Cloud(Map<String, dynamic> info, Uint8List bytes, {Uint8List? sources})
     : frames = info['frames'],
       count = info['points'],
       partial = info['partial'],
@@ -28,6 +29,18 @@ class Cloud {
     );
 
     final n = bytes.length ~/ 16;
+    if (sources != null) {
+      if (sources.length != n * 2) {
+        throw const FormatException('Invalid scan IDs');
+      }
+      final ids = ByteData.sublistView(sources);
+      final palette = <int, int>{};
+      byScan = Int32List(n);
+      for (int i = 0; i < n; i++) {
+        final id = ids.getUint16(i * 2, Endian.little);
+        byScan![i] = palette.putIfAbsent(id, () => scanColor(id).toARGB32());
+      }
+    }
     xyz = Float32List(n * 3);
     rgb = Int32List(n);
     gradient = Int32List(n);
@@ -58,7 +71,15 @@ class Cloud {
   late final double span;
   late final Float32List xyz;
   late final Int32List rgb, gradient;
+  Int32List? byScan;
   late final PointRenderer renderer;
+
+  double distance(int i, int j) => sqrt(
+    List.generate(
+      3,
+      (k) => pow(xyz[3 * i + k] - xyz[3 * j + k], 2),
+    ).reduce((a, b) => a + b),
+  );
 }
 
 /// Bucket-sort far to near in linear time. Each square has one exact ARGB
@@ -174,6 +195,38 @@ class Viewer extends StatefulWidget {
 class _ViewerState extends State<Viewer> {
   double yaw = .59, pitch = .43, zoom = 1;
   bool height = false;
+  bool byScan = false, measuring = false;
+  final picks = <int>[];
+  final viewport = GlobalKey();
+  @override
+  void didUpdateWidget(Viewer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.cloud != oldWidget.cloud) {
+      picks.clear();
+      if (widget.cloud.byScan == null) byScan = false;
+    }
+  }
+
+  Projection get projection => Projection(
+    widget.cloud,
+    yaw,
+    pitch,
+    zoom,
+    height,
+    shift,
+    byScan: byScan,
+    picks: picks,
+  );
+  void pick(TapUpDetails event) {
+    final size = viewport.currentContext!.size!;
+    final id = projection.nearest(size, event.localPosition);
+    if (id == null) return;
+    setState(() {
+      if (picks.length == 2) picks.clear();
+      picks.add(id);
+    });
+  }
+
   Offset shift = Offset.zero;
   void adjust(double by) => setState(() => zoom = (zoom * by).clamp(.24, 10.0));
   Widget tool(
@@ -203,72 +256,111 @@ class _ViewerState extends State<Viewer> {
         },
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
+          onTapUp: measuring ? pick : null,
           onPanUpdate: (d) => setState(() {
             yaw += d.delta.dx * .008;
             pitch = (pitch + d.delta.dy * .008).clamp(-pi / 2, pi / 2);
           }),
-          child: CustomPaint(
-            painter: Projection(widget.cloud, yaw, pitch, zoom, height, shift),
-          ),
+          child: CustomPaint(key: viewport, painter: projection),
         ),
       ),
       Positioned(
         top: 16,
         left: 16,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: panel,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: line),
-          ),
-          child: Row(
-            children: [
-              tool(
-                'Orbit view',
-                Icons.view_in_ar,
-                () => setState(() {
-                  yaw = .59;
-                  pitch = .43;
-                }),
-                selected: pitch != pi / 2,
-              ),
-              tool(
-                'Top view',
-                Icons.grid_4x4,
-                () => setState(() {
-                  yaw = 0;
-                  pitch = pi / 2;
-                }),
-                selected: pitch == pi / 2,
-              ),
-              const SizedBox(height: 20, child: VerticalDivider(color: line)),
-              tool(
-                'Color by height',
-                Icons.gradient,
-                () => setState(() => height = !height),
-                selected: height,
-              ),
-              tool('Zoom out', Icons.remove, () => adjust(.82)),
-              tool('Zoom in', Icons.add, () => adjust(1.22)),
-              tool(
-                'Fit cloud',
-                Icons.center_focus_strong,
-                () => setState(() {
-                  zoom = 1;
-                  shift = Offset.zero;
-                }),
-              ),
-            ],
+        right: 16,
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: panel,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: line),
+            ),
+            child: Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                tool(
+                  'Orbit view',
+                  Icons.view_in_ar,
+                  () => setState(() {
+                    yaw = .59;
+                    pitch = .43;
+                  }),
+                  selected: pitch != pi / 2,
+                ),
+                tool(
+                  'Top view',
+                  Icons.grid_4x4,
+                  () => setState(() {
+                    yaw = 0;
+                    pitch = pi / 2;
+                  }),
+                  selected: pitch == pi / 2,
+                ),
+                const SizedBox(
+                  width: 8,
+                  height: 20,
+                  child: VerticalDivider(color: line),
+                ),
+                tool(
+                  'Color by height',
+                  Icons.gradient,
+                  () => setState(() {
+                    height = !height;
+                    byScan = false;
+                  }),
+                  selected: height,
+                ),
+                if (widget.cloud.byScan != null)
+                  tool(
+                    'Color by scan',
+                    Icons.layers_outlined,
+                    () => setState(() {
+                      byScan = !byScan;
+                      height = false;
+                    }),
+                    selected: byScan,
+                  ),
+                tool(
+                  'Measure distance',
+                  Icons.straighten,
+                  () => setState(() {
+                    measuring = !measuring;
+                    picks.clear();
+                  }),
+                  selected: measuring,
+                ),
+                tool('Zoom out', Icons.remove, () => adjust(.82)),
+                tool('Zoom in', Icons.add, () => adjust(1.22)),
+                tool(
+                  'Fit cloud',
+                  Icons.center_focus_strong,
+                  () => setState(() {
+                    zoom = 1;
+                    shift = Offset.zero;
+                  }),
+                ),
+              ],
+            ),
           ),
         ),
       ),
-      const Positioned(
+      Positioned(
         left: 18,
+        right: 12,
         bottom: 15,
         child: IgnorePointer(
           child: Text(
-            'Drag to orbit   /   Right-drag to pan   /   Scroll to zoom',
-            style: TextStyle(color: muted, fontSize: 12),
+            measuring
+                ? (picks.length < 2
+                      ? 'Select ${picks.isEmpty ? "first" : "second"} preview point'
+                      : '${(widget.cloud.distance(picks.first, picks.last) * 1000).round()} mm  ·  3D preview distance  ·  Click to restart')
+                : 'Drag to orbit   /   Right-drag to pan   /   Scroll to zoom',
+            style: TextStyle(
+              color: measuring ? mint : muted,
+              backgroundColor: ink,
+              fontSize: 12,
+            ),
           ),
         ),
       ),
@@ -283,17 +375,45 @@ class Projection extends CustomPainter {
     this.pitch,
     this.zoom,
     this.height,
-    this.shift,
-  );
+    this.shift, {
+    this.byScan = false,
+    this.picks = const [],
+  });
   final Cloud cloud;
   final double yaw, pitch, zoom;
   final bool height;
+  final bool byScan;
+  final List<int> picks;
   final Offset shift;
+  double scale(Size size) =>
+      min(size.width * .97, size.height * 1.13) / cloud.span * zoom;
+  int? nearest(Size size, Offset tap) {
+    final s = scale(size);
+    final x = cloud.xyz;
+    final c = cos(yaw), a = sin(yaw), b = sin(pitch), d = cos(pitch);
+    final t = tap - size.center(shift) - const Offset(0, 8);
+    double best = 100, depth = double.infinity;
+    int? result;
+    for (int i = 0; i < x.length; i += 3) {
+      final forward = x[i] * a + x[i + 1] * c;
+      final dx = s * (x[i] * c - x[i + 1] * a) - t.dx;
+      final dy = -s * (forward * b + x[i + 2] * d) - t.dy;
+      final dist = dx * dx + dy * dy;
+      final z = forward * d - x[i + 2] * b;
+      if (dist < best || (dist == best && z < depth)) {
+        best = dist;
+        depth = z;
+        result = i ~/ 3;
+      }
+    }
+    return result;
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     canvas.clipRect(Offset.zero & size);
     final ox = size.width / 2 + shift.dx, oy = size.height / 2 + shift.dy + 8;
-    final s = min(size.width * .97, size.height * 1.13) / cloud.span * zoom;
+    final s = scale(size);
     final c = cos(yaw), a = sin(yaw), b = sin(pitch), d = cos(pitch);
     Offset at(double x, double y, double z) => Offset(
       ox + s * (x * c - y * a),
@@ -321,13 +441,31 @@ class Projection extends CustomPainter {
       canvas,
       size,
       cloud,
-      height ? cloud.gradient : cloud.rgb,
+      height
+          ? cloud.gradient
+          : byScan
+          ? cloud.byScan ?? cloud.rgb
+          : cloud.rgb,
       yaw,
       pitch,
       s,
       ox,
       oy,
     );
+    if (picks.isNotEmpty) {
+      final brush = Paint()
+        ..color = mint
+        ..strokeWidth = 2;
+      final xyz = cloud.xyz;
+      Offset point(int id) => at(xyz[id * 3], xyz[id * 3 + 1], xyz[id * 3 + 2]);
+      if (picks.length == 2) {
+        canvas.drawLine(point(picks.first), point(picks.last), brush);
+      }
+      for (final id in picks) {
+        canvas.drawCircle(point(id), 6, Paint()..color = ink);
+        canvas.drawCircle(point(id), 4, brush);
+      }
+    }
     if (size.width > 490) {
       final unit = pow(10, (log(115 / s) / ln10).floor()).toDouble();
       final length = unit * s;

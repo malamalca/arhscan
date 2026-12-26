@@ -96,11 +96,12 @@ For frame rate, heat and memory checks, stop the debug session and run `flutter 
 | File | Responsibility |
 | --- | --- |
 | [lib/main.dart](lib/main.dart) | Selects the capture UI on iOS and the studio on Windows. |
-| [lib/scan_home.dart](lib/scan_home.dart) | Centered home screen and library dialog. Only New Scan mounts the camera view. |
+| [lib/scan_home.dart](lib/scan_home.dart) | Centered home screen. Only New Scan mounts the camera view. |
+| [lib/saved_scans.dart](lib/saved_scans.dart) | File browser, sharing and delete confirmation. |
 | [lib/recent_scans.dart](lib/recent_scans.dart) | Local Windows history and file selection. |
 | [lib/capture.dart](lib/capture.dart) | Camera platform view, controls, status polling and messages. |
-| [ios/Runner/AppDelegate.swift](ios/Runner/AppDelegate.swift) | Registers the platform view with the implicit Flutter engine. |
-| [ios/Runner/Scanner.swift](ios/Runner/Scanner.swift) | ARKit session, rendering, tracking gate, recording, overlay and sharing. |
+| [ios/Runner/AppDelegate.swift](ios/Runner/AppDelegate.swift) | Registers the platform view and handles the saved scan library, sharing and deletion. |
+| [ios/Runner/Scanner.swift](ios/Runner/Scanner.swift) | ARKit session, rendering, tracking gate, recording and overlay. |
 | [ios/Runner/Info.plist](ios/Runner/Info.plist) | Camera usage description, portrait orientation and Files visibility. |
 | [processor/scan.py](processor/scan.py) | Reads frames, projects them into 3D, selects points per voxel and writes E57/PLY. |
 | [lib/studio.dart](lib/studio.dart) and [lib/cloud.dart](lib/cloud.dart) | Windows processor launcher, filters and interactive preview. |
@@ -110,7 +111,7 @@ For frame rate, heat and memory checks, stop the debug session and run `flutter 
 ### Capture behavior to preserve
 
 - The Flutter platform view type is `arhscan/camera`. Each view has a method channel named `arhscan/camera/<viewId>`. Status is polled every 350 ms. Frames stay on the native side.
-- The normal command sequence is `ready → start → recording → pause → paused → resume → recording → stop → saved → close`. **Finish** closes the session and returns to the menu. Stopping while paused is valid. **Export Scan** uses `arhscan/library` methods `list` and `share` independently of the camera.
+- The normal command sequence is `ready → start → recording → pause → paused → resume → recording → stop → saved → close`. **Finish** closes the session and returns to the menu. Stopping while paused is valid. **Saved Scans** uses `arhscan/library` methods `list`, `share` and `delete` independently of the camera. Deletion requires a matching filename, byte count and modification time in the current list.
 - Starting and resuming require recent normal tracking and a depth confidence map. Limited tracking skips frames. A pause keeps the session alive. Backgrounding or interruption can finalize the recording. A zero-frame recording is discarded.
 - A serial worker processes one retained frame at a time. The preview target is up to 20 Hz. Recording accepts frames at least 0.24 s apart. The current elapsed counter sums accepted intervals with a cap, so use a separate timer for performance measurements.
 - The overlay tests a 5 cm grid in world space with medium or high confidence and depth between 0.25 and 5 m. Amber marks one recorded observation. Green means the same cell appeared in a later saved frame. A stationary phone can turn cells green. The visualization reports coverage only.
@@ -123,7 +124,8 @@ Use a bright, matte room with a door, a colored item on one side and at least on
 
 | Check | Expected observation |
 | --- | --- |
-| Launch twice from the Home Screen and choose Export Scan | No camera starts. Tapping a saved file presents the iOS share sheet. Cancel and select New Scan to open the camera. |
+| Launch twice from the Home Screen and choose Saved Scans | No camera starts. Tap a recording, dismiss the share sheet and tap Share again. Both times the same original should be available. |
+| Tap the trash icon for a disposable recording | Cancel keeps the recording. Confirming Delete removes only that recording from Saved Scans and Files. Return to the menu and tap New Scan to open the camera. |
 | Scan an asymmetric corner for 10 seconds | The mask follows visible edges. The frame and file counters rise. Amber areas become green on a repeat pass. |
 | Pause for five seconds and move slightly | The image continues updating. Stored frame count and file size stay fixed. |
 | Resume, sweep through a doorway and return | Recording continues when tracking is normal. Inspect the first wall for double edges later. Finish after about 30–60 seconds. |
@@ -164,13 +166,13 @@ Viewer and version / pass or follow-up / first reproducible error
 | Black preview or missing native method | Check the first Xcode console error, platform view registration and channel ID. Perform a full rebuild after native edits. |
 | Preview is correct but export is mirrored or shifted | Check intrinsics scaling, column-major camera pose and sensor orientation in the writer and reader. Compare the native header test with the Python fixture. |
 | Windows says the last frame is incomplete | Compare transferred byte counts and recopy the finished file. Complete earlier frames can be read. Preserve the original before investigating. |
-| Doubled walls on return | Compare short and long passes, note tracking changes and measure the offset. Version 0.1 does not perform trajectory correction. |
+| Doubled walls on return | Compare short and long passes. Use **Align scans → Check loops** on Windows. Inspect the offset and compare against independent measurements. See the [alignment field test](ALIGNMENT.md). |
 
 ## 7. Next development work
 
 1. **Verify the phone pipeline.** Resolve any Xcode errors first. Run the native test and the short capture above. Record the first real measurement results. Windows tests cover synthetic data and mocked controls.
 2. **Check alignment and reliability.** Repeat the same route three times. Compare independent distances and return-wall offsets. Profile frame processing, memory and storage before increasing scan duration.
-3. **Support whole houses.** Keep original frames. Add overlap between segments, reference targets, registration and trajectory optimization. Confirm improvements against held-out distances before trusting a merged building.
+3. **Validate whole houses.** Keep original frames. Capture overlapping segments with shared [ArUco targets](markers.html). Check the Windows multi-scan alignment against held-out distances before trusting a merged building.
 4. **Support upper façades.** The current depth-resolution RGB records lack the detail needed for distant photogrammetry. Plan calibrated high-resolution photo capture and independent scale checks. Keep photo coverage visually distinct from measured LiDAR coverage.
 
 For the next developer or Codex session, start from this file and the current Git status. A useful first task is “Build the iOS Runner on this Mac, run RunnerTests, and diagnose the first real-device capture. Keep ARHSCAN1 readable by the Windows processor.”

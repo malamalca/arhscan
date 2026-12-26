@@ -4,6 +4,7 @@ import 'dart:ui' show AppExitResponse;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'cloud.dart';
+import 'alignment.dart';
 import 'main.dart';
 import 'recent_scans.dart';
 
@@ -23,6 +24,8 @@ class _StudioState extends State<Studio> {
   String? path, error, busy;
   int spacing = 20, confidence = 1, range = 4, balanced = 1;
   Cloud? cloud;
+  ScanSet? aligned, retry;
+  Map<String, dynamic>? report;
   late final AppLifecycleListener life;
   bool closing = false;
   final recent = RecentScans.forUser();
@@ -67,7 +70,7 @@ class _StudioState extends State<Studio> {
     super.dispose();
   }
 
-  Future<String> run(List<String> args) async {
+  Future<String> run(List<String> args, {String script = 'scan'}) async {
     final python = '$root\\.venv\\Scripts\\python.exe';
     if (!File(python).existsSync()) {
       throw Exception(
@@ -76,11 +79,16 @@ class _StudioState extends State<Studio> {
     }
     final r = await Process.run(
       python,
-      ['-I', '-X', 'utf8', '$root\\processor\\scan.py', ...args],
+      ['-I', '-X', 'utf8', '$root\\processor\\$script.py', ...args],
       stdoutEncoding: utf8,
       stderrEncoding: utf8,
     );
     if (r.exitCode != 0) {
+      if (r.stderr.toString().contains('ModuleNotFoundError')) {
+        throw Exception(
+          'Run Setup Windows.cmd to install the alignment packages.',
+        );
+      }
       throw Exception((r.stderr as String).trim());
     }
     return r.stdout;
@@ -120,14 +128,46 @@ class _StudioState extends State<Studio> {
     }
   }
 
+  Future<void> align() async {
+    final chosen = await showDialog<ScanSet>(
+      context: context,
+      builder: (_) => AlignDialog(
+        initial:
+            retry ?? aligned ?? (files: <String>[?path], requireMarkers: false),
+        pick: () => dialogs.invokeListMethod<String>('scans'),
+      ),
+    );
+    if (!mounted || chosen == null) return;
+    retry = chosen;
+    await load(chosen.files.first, scans: chosen);
+    if (mounted && error == null && report != null) await showReport();
+  }
+
+  Future<void> showReport() async {
+    final saveReport = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlignmentReport(report!),
+    );
+    if (!mounted || saveReport != true) return;
+    await guard('Saving alignment report', () async {
+      final output = await dialogs.invokeMethod<String>('json');
+      if (output == null) return;
+      if (!output.toLowerCase().endsWith('.json')) {
+        throw Exception('Choose a .json filename.');
+      }
+      await File('${cache!.path}\\alignment.json').copy(output);
+    });
+  }
+
   Future<void> load(
     String? input, {
+    ScanSet? scans,
     bool remember = false,
     int? mm,
     int? q,
     int? distance,
     int? color,
-  }) => guard('Processing frames', () async {
+  }) => guard(scans == null ? 'Processing frames' : 'Aligning scans', () async {
     final target = await Directory.systemTemp.createTemp('Arhscan-');
     final source = input ?? '${target.path}\\Demo.arhscan';
     final newSpacing = mm ?? spacing,
@@ -145,8 +185,13 @@ class _StudioState extends State<Studio> {
       }
       final meta = jsonDecode(
         await run([
-          'process',
-          source,
+          if (scans == null) ...[
+            'process',
+            source,
+          ] else ...[
+            ...scans.files,
+            if (scans.requireMarkers) '--require-markers',
+          ],
           '--folder',
           target.path,
           '--mm',
@@ -157,18 +202,24 @@ class _StudioState extends State<Studio> {
           '$newConfidence',
           '--color',
           newBalance == 1 ? 'balanced' : 'original',
-        ]),
+        ], script: scans == null ? 'scan' : 'align'),
       );
       final Uint8List bytes = await File(
         '${target.path}\\preview.bin',
       ).readAsBytes();
-      final result = Cloud(meta, bytes);
+      final ids = scans != null && scans.files.length > 1
+          ? await File('${target.path}\\sources.bin').readAsBytes()
+          : null;
+      final result = Cloud(meta, bytes, sources: ids);
       if (!mounted) {
         return;
       }
       final old = cache;
       setState(() {
         path = input;
+        aligned = scans;
+        report = meta['alignment'];
+        retry = null;
         cloud = result;
         cache = target;
         spacing = newSpacing;
@@ -296,7 +347,11 @@ class _StudioState extends State<Studio> {
           heading(path == null ? 'SYNTHETIC SAMPLE' : 'CAPTURE'),
           const SizedBox(height: 6),
           Text(
-            path == null ? 'Studio room' : File(path!).uri.pathSegments.last,
+            (aligned?.files.length ?? 0) > 1
+                ? 'Building · ${aligned!.files.length} scans'
+                : path == null
+                ? 'Studio room'
+                : File(path!).uri.pathSegments.last,
             style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w600),
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
@@ -318,28 +373,39 @@ class _StudioState extends State<Studio> {
                 style: TextStyle(color: Colors.amber),
               ),
           ],
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: busy == null ? align : null,
+            icon: const Icon(Icons.layers_outlined, color: mint),
+            label: const Text('Align scans'),
+          ),
+          if (report != null)
+            TextButton(
+              onPressed: busy == null ? showReport : null,
+              child: const Text('Alignment report'),
+            ),
           const Divider(height: 22, color: line),
           heading('RECONSTRUCTION'),
           options('Point color', balanced, {
             1: 'Balanced',
             0: 'Original',
-          }, (i) => load(path, color: i)),
+          }, (i) => load(path, scans: aligned, color: i)),
           options('Voxel spacing', spacing, {
             10: '10 mm',
             20: '20 mm',
             30: '30 mm',
             50: '50 mm',
-          }, (i) => load(path, mm: i)),
+          }, (i) => load(path, scans: aligned, mm: i)),
           options('Maximum depth', range, {
             2: '2 m',
             3: '3 m',
             4: '4 m',
             5: '5 m',
-          }, (i) => load(path, distance: i)),
+          }, (i) => load(path, scans: aligned, distance: i)),
           options('Depth confidence', confidence, {
             1: 'Medium + high',
             2: 'High only',
-          }, (i) => load(path, q: i)),
+          }, (i) => load(path, scans: aligned, q: i)),
           const Divider(height: 22, color: line),
           FilledButton.icon(
             onPressed: c == null || busy != null ? null : () => save('e57'),

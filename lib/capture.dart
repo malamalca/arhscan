@@ -42,7 +42,7 @@ class _CaptureState extends State<Capture> with WidgetsBindingObserver {
       if (info?['mode'] == 'saved') {
         message =
             info?['error'] as String? ??
-            'Saved ${info?['name']}. Tap Export Scan to share it.';
+            'Saved ${info?['name']}. Open Saved Scans to share it.';
       }
     } on PlatformException {
       message = 'Check Files → On My iPhone → Arhscan for the recording.';

@@ -18,7 +18,7 @@ For an existing clone, follow the bundle update steps in the Mac development gui
 
 The centered home menu opens with the camera off. **New Scan** opens the camera and requests permission when needed. Choose a capture size and tap **Start scan** to record. The close button leaves preview without recording. **Finish** saves the recording, closes the camera and returns to the menu. Sending the app to the background ends the current segment.
 
-**Export Scan** lists saved recordings, newest first. Tap a file to share the original `.arhscan` file without using the camera. E57 and PLY export remain in the Windows viewer.
+**Saved Scans** lists recordings newest first, with their modification date, time and size. Tap a filename or its share icon to share the original `.arhscan` file again without opening the camera. Tap the trash icon and confirm **Delete** to permanently remove that recording from the phone. Copies you already shared are unaffected. E57 and PLY export remain in the Windows viewer.
 
 ## Capture size
 
@@ -38,17 +38,30 @@ On the original PC, double-click **Start Arhscan.cmd** in the project folder. Ke
 
 On a new Windows machine, install 64-bit Python 3.11 with the py launcher, Flutter (tested with 3.44.7), and Visual Studio C++ desktop build tools. Run **Setup Windows.cmd** once, then **Start Arhscan.cmd**. The setup downloads pinned Python wheels into .venv and builds the Windows release. During development use `flutter run -d windows`.
 
+## Align a building on Windows
+
+Run **Setup Windows.cmd** once when upgrading an existing Windows checkout. It installs OpenCV and SciPy and rebuilds the viewer. The existing iPhone recorder works with this workflow.
+
+1. Open [the 12 ArUco sheets](markers.html) in a browser and print selected pages on A4. Mount them flat with the white margins visible. Use each ID in just one place and leave it fixed. For neighboring rooms, place two different sheets as far apart as practical where both scans can see them. Include the same landing in the recordings of adjoining floors.
+2. Record short **Lossless** segments. Face a sheet squarely from about 0.6–1 m and hold for two seconds. Include nearby corners and the floor. Return to the starting area, facing the same features. Compact recordings also open, but discarded RGB samples can prevent marker detection.
+3. Choose **Align scans → Add recordings**. One file enables **Check loops**. For several, put the reference recording first with the up arrow. Use **Require shared markers between scans** when possible, then **Align building**. A middle room can link two rooms that do not see each other. Each shared ID needs consistent depth and two or more detections per scan.
+4. For markerless ICP, add files in walking order. Begin each recording at the previous recording's end or start, with nearly the same position, height and view for the first five frames. Show several surfaces with different orientations. A blank wall alone gives insufficient constraints. The processor rejects disconnected sets. Similar rooms can still give a false match.
+5. Review **Alignment report** for return offsets and room joins. **Save report** writes JSON with settings, file names, marker IDs, transforms and corrected camera poses. Keep the originals. To reprocess, select the same files in the same order. **Open scan** opens a single uncorrected file again.
+6. Use **Color by scan** to inspect seams. Each voxel shows the source of its retained point. **Measure distance** picks two nearby preview points in 3D. Zoom in and orbit to check depth. Hidden surfaces and preview sampling can affect the result. Compare independent distances before exporting the combined **E57** or **binary PLY**. Preview colors and measuring marks stay out of exports.
+
+The [alignment notes and field test](ALIGNMENT.md) explain the acceptance checks, limits and command line.
+
 ## First field test
 
 - Start with a matte, well-lit corner, two adjoining rooms and a tape or laser measurement. Place a distinct colored object on the left to check orientation. Leave at least 1 GB of available storage.
 - Wait for tracking. Tap **Start scan**. Sweep slowly, approximately 1–3 m from the wall. Amber marks 5 cm cells observed in one saved frame. Green means a repeat observation, even if the phone was stationary. Neither color certifies accuracy. Unpainted patches have no matching usable current depth.
 - **Pause** stops writing while tracking continues. Stay in the same area and resume. Move through a doorway, include the adjoining wall and return to the start. Try 30–60 seconds for the first recording.
-- Tap **Finish**, then **Export Scan** and choose the recording. Alternatively use Files → On My iPhone → Arhscan. Copy the completed file to Windows using a shared folder or USB file sharing. The app never uploads a scan itself. **New Scan** keeps the previous file.
+- Tap **Finish**, then **Saved Scans** and choose the recording. Alternatively use Files → On My iPhone → Arhscan. Copy the completed file to Windows using a shared folder or USB file sharing. The app never uploads a scan itself. **New Scan** keeps the previous file.
 - Process at 20 mm and 4 m. Compare a known wall length and doorway width to external measurements. Check the return wall for doubling. Save the original recording for future corrections. Do not rely on unvalidated scans for construction dimensions.
 
 ## Scope and limits
 
-- A single continuous ARKit coordinate system per recording. Multiple files remain separate. No registration, loop closure correction, georeferencing, floor detection or validated building accuracy. An interruption may end the segment. Tracking loss skips frames and can introduce a jump.
+- Each file has an independent ARKit origin. Windows alignment is experimental and preserves gravity and scale. Tracking loss can introduce jumps that remain after correction. No georeferencing, automatic floor detection or validated building accuracy.
 - The capture view uses Core Image and a depth-aligned coverage overlay. Target rates are up to 20 preview frames/s and about four stored frames/s. The writer stops at 1 GB or 600,000 coverage cells. The desktop has a six-million-voxel limit. Increase spacing for large files.
 - This format stores RGB sampled at depth resolution. It does not record full-resolution façade photographs. The 5 m software cutoff is an upper bound. Glass, reflective areas, distant façades and roofs may have large gaps. Photogrammetry is future work.
 - The Windows preview sorts points into depth bins and draws distant points first. Gaps may still reveal surfaces behind them. Where frames have little overlap, color correction is limited. Blending can soften edges within a voxel. Temporary point files live under the system temp folder during processing. A crash can leave these files behind.
@@ -63,7 +76,7 @@ On a new Windows machine, install 64-bit Python 3.11 with the py launcher, Flutt
 ```powershell
 flutter analyze
 flutter test
-.\.venv\Scripts\python.exe processor\test_scan.py
+.\.venv\Scripts\python.exe -m unittest discover -s processor -v
 .\.venv\Scripts\python.exe processor\scan.py demo demo.arhscan
 .\.venv\Scripts\python.exe processor\scan.py compress demo.arhscan --out compact.arhscan
 .\.venv\Scripts\python.exe processor\scan.py compress demo.arhscan --out lossless.arhscan --lossless

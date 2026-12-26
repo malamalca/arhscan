@@ -4,56 +4,123 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  const library = MethodChannel('arhscan/library');
+  const scan = {
+    'name': 'Scan-20261226-090101-4AD34C.arhscan',
+    'bytes': 3982042,
+    'modified': 1782200000000,
+  };
+
+  Future<void> startHome(
+    WidgetTester tester,
+    Future<Object?> Function(MethodCall) handler,
+  ) async {
+    tester.view.physicalSize = const Size(375, 812);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(library, handler);
+    addTearDown(() => messenger.setMockMethodCallHandler(library, null));
+    await tester.pumpWidget(const MaterialApp(home: ScanHome()));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> tap(WidgetTester tester, Finder finder) async {
+    await tester.tap(finder);
+    await tester.pumpAndSettle();
+    expect(find.byType(UiKitView), findsNothing);
+  }
+
   testWidgets(
-    'Centered menu can browse, export and cancel without starting ARKit',
+    'Browse saved scans and share repeatedly without starting ARKit',
     (tester) async {
-      tester.view.physicalSize = const Size(375, 812);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetDevicePixelRatio);
-      addTearDown(tester.view.resetPhysicalSize);
-      final messenger = tester.binding.defaultBinaryMessenger;
-      const library = MethodChannel('arhscan/library');
       final calls = <String>[];
       var empty = true;
-      messenger.setMockMethodCallHandler(library, (call) async {
+      await startHome(tester, (call) async {
         calls.add(call.method);
-        if (call.method == 'list') {
-          return empty
-              ? []
-              : [
-                  {
-                    'name': 'Before.arhscan',
-                    'bytes': 3982042,
-                    'modified': 1782200000000,
-                  },
-                ];
-        }
-        expect(call.arguments, 'Before.arhscan');
+        if (call.method == 'list') return empty ? [] : [scan];
+        expect(call.arguments, scan['name']);
         return null;
       });
-      addTearDown(() => messenger.setMockMethodCallHandler(library, null));
-      await tester.pumpWidget(const MaterialApp(home: ScanHome()));
-      await tester.pumpAndSettle();
       expect(
         tester.getCenter(find.byKey(const ValueKey('scan-menu'))),
         const Offset(187.5, 406),
       );
-      expect(find.byType(UiKitView), findsNothing);
       expect(calls, isEmpty);
-      for (final name in [
-        'Export Scan',
-        'Cancel',
-        'Export Scan',
-        'Before.arhscan',
-      ]) {
-        await tester.tap(find.text(name));
-        await tester.pumpAndSettle();
-        expect(find.byType(UiKitView), findsNothing);
-        if (name == 'Cancel') empty = false;
-      }
-      expect(calls, ['list', 'list', 'share']);
+      await tap(tester, find.text('Saved Scans'));
+      expect(find.textContaining('No saved scans'), findsOneWidget);
+      empty = false;
+      await tap(tester, find.byTooltip('Refresh'));
+      expect(find.textContaining('4.0 MB'), findsOneWidget);
+      await tap(tester, find.text(scan['name'] as String));
+      await tap(tester, find.byIcon(Icons.ios_share));
+      expect(calls, ['list', 'list', 'share', 'share']);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('New Scan'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'Delete needs confirmation and refreshes the list after success',
+    (tester) async {
+      final files = [
+        scan,
+        {...scan, 'name': 'Other.arhscan'},
+      ];
+      final deleted = <Object?>[];
+      await startHome(tester, (call) async {
+        if (call.method == 'list') return files;
+        expect(call.method, 'delete');
+        deleted.add(call.arguments);
+        files.removeAt(0);
+        return null;
+      });
+      await tap(tester, find.text('Saved Scans'));
+      final delete = find.byTooltip('Delete ${scan['name']}');
+      await tap(tester, delete);
+      expect(find.textContaining('permanently deleted'), findsOneWidget);
+      await tap(tester, find.text('Cancel'));
+      expect(deleted, isEmpty);
+      await tap(tester, delete);
+      await tap(tester, find.text('Delete'));
+      expect(deleted, [scan]);
+      expect(find.text(scan['name'] as String), findsNothing);
+      expect(find.text('Other.arhscan'), findsOneWidget);
+      await tap(tester, find.byTooltip('Delete Other.arhscan'));
+      await tap(tester, find.text('Delete'));
+      expect(find.textContaining('No saved scans'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Retry listing and recover from failed actions and missing files',
+    (tester) async {
+      var attempts = 0;
+      var missing = false;
+      await startHome(tester, (call) async {
+        if (call.method == 'list') {
+          if (attempts++ == 0) throw PlatformException(code: 'library');
+          return missing ? [] : [scan];
+        }
+        if (call.method == 'delete') {
+          throw PlatformException(code: 'library', message: 'Delete failed');
+        }
+        missing = true;
+        throw PlatformException(code: 'missing', message: 'Scan unavailable');
+      });
+      await tap(tester, find.text('Saved Scans'));
+      await tap(tester, find.textContaining('Try again'));
+      await tap(tester, find.byIcon(Icons.delete_outline));
+      await tap(tester, find.text('Delete'));
+      expect(find.text('Delete failed'), findsOneWidget);
+      await tap(tester, find.byIcon(Icons.ios_share));
+      expect(find.text('Scan unavailable'), findsOneWidget);
+      expect(find.textContaining('No saved scans'), findsOneWidget);
+    },
+  );
+
   testWidgets(
     'Mock LiDAR: tracking gates recording and resume, stop preserves share and new scan',
     (tester) async {

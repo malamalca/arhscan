@@ -165,7 +165,7 @@ def cell_ids(data, mm):
     return (xyz[:, 0] << 42) | (xyz[:, 1] << 21) | xyz[:, 2]
 
 
-def exposure_gains(src, minimum, limit):
+def exposure_gains(src, minimum, limit, poses=None):
     """Estimate RGB gains from matching world cells. Ignore dark and clipped pixels.
 
     Only small, subsampled views are kept. Links spanning up to 48 keyframes
@@ -178,6 +178,8 @@ def exposure_gains(src, minimum, limit):
             break
         image, pose, intrinsics = frame
         i = count
+        if poses is not None:
+            pose = poses[i]
         count += 1
         stride = max(4, int(np.sqrt(image.size / 3200)))
         points = project(image[::stride, ::stride], pose,
@@ -244,17 +246,23 @@ def reduce_cloud(data, mm, weights=None):
 
 
 def process(src, folder, mm=20, minimum=1, limit=4.0, color="balanced"):
+    return reconstruct([(src, None)], folder, mm, minimum, limit, color)
+
+
+def reconstruct(sources, folder, mm, minimum, limit, color):
+    """Fuse in one grid after registration. Keep the winning scan ID for inspection."""
     if not 5 <= mm <= 100 or not 0.25 < limit <= 5 or minimum not in (1, 2):
         raise ValueError("Invalid filter settings.")
     if color not in ("balanced", "original"):
         raise ValueError("Unknown color mode.")
-    gains = exposure_gains(src, minimum, limit) if color == "balanced" else None
-    fused = np.empty(0, POINT)
+    tagged = len(sources) > 1
+    dtype = np.dtype(POINT.descr + [("source", "<u2")]) if tagged else POINT
+    fused = np.empty(0, dtype)
     weights = np.empty(0, "f4")
 
     def merge(batches, fused, weights):
         data = np.concatenate(batches)
-        if gains is None:
+        if color == "original":
             return reduce_cloud(np.concatenate([fused, data]), mm), weights
         chunk, w = reduce_cloud(data, mm, data["quality"].astype("f4"))
         if not len(fused):
@@ -262,35 +270,63 @@ def process(src, folder, mm=20, minimum=1, limit=4.0, color="balanced"):
         return reduce_cloud(np.concatenate([fused, chunk]), mm,
                             np.concatenate([weights, w]))
     batches, count, pending, partial = [], 0, 0, False
-    for frame in frames(src):
-        if frame is None:
-            partial = True
-            break
-        count += 1
-        data = project(*frame, minimum, limit)
-        if len(data):
+    for index, (src, poses) in enumerate(sources):
+        gains = exposure_gains(src, minimum, limit, poses) if color == "balanced" else None
+        loaded = 0
+        for frame in frames(src):
+            if frame is None:
+                partial = True
+                break
+            image, pose, intrinsics = frame
+            if ((poses is not None and loaded >= len(poses)) or
+                    (gains is not None and loaded >= len(gains))):
+                raise ValueError("Recording changed while loading. Open a finished scan.")
+            if poses is not None:
+                pose = poses[loaded]
+            data = project(image, pose, intrinsics, minimum, limit)
+            loaded += 1
+            if not len(data):
+                continue
             if gains is not None:
-                if count > len(gains):
-                    raise ValueError("Recording changed while loading. Open a finished scan.")
-                data["rgb"] = np.rint(data["rgb"] * gains[count-1]).clip(0, 255)
+                data["rgb"] = np.rint(data["rgb"] * gains[loaded-1]).clip(0, 255)
+            if tagged:
+                labeled = np.empty(len(data), dtype)
+                for field in POINT.names:
+                    labeled[field] = data[field]
+                labeled["source"] = index
+                data = labeled
             batches.append(data)
             pending += len(data)
-        if pending >= 1_500_000:
-            fused, weights = merge(batches, fused, weights)
-            batches, pending = [], 0
-            if len(fused) > MAX_POINTS:
-                raise ValueError("Over 6 million voxels. Increase spacing or split the scan.")
+            if pending >= 1_500_000:
+                fused, weights = merge(batches, fused, weights)
+                batches, pending = [], 0
+                if len(fused) > MAX_POINTS:
+                    raise ValueError("Over 6 million voxels. Increase spacing or split the scan.")
+        if poses is not None and loaded != len(poses):
+            raise ValueError("Recording changed while loading. Open a finished scan.")
+        count += loaded
     if pending:
         fused, weights = merge(batches, fused, weights)
     if not len(fused):
         raise ValueError("No complete frames with usable depth. Check range and confidence.")
     if len(fused) > MAX_POINTS:
         raise ValueError("Over 6 million voxels. Increase spacing or split the scan.")
-    fused.tofile(folder / "points.bin")
+    if tagged:
+        # Preserve the 16-byte export layout without allocating another full cloud.
+        with (folder / "points.bin").open("wb") as stream:
+            for start in range(0, len(fused), 100_000):
+                block = fused[start:start+100_000]
+                block.view("u1").reshape(-1, dtype.itemsize)[:, :16].tofile(stream)
+    else:
+        fused.tofile(folder / "points.bin")
     preview = fused
     if len(fused) > 80000:
         preview = fused[np.random.default_rng(42).choice(len(fused), 80000, replace=False)]
-    preview.tofile(folder / "preview.bin")
+    if tagged:
+        preview["source"].tofile(folder / "sources.bin")
+        preview.view("u1").reshape(-1, dtype.itemsize)[:, :16].tofile(folder / "preview.bin")
+    else:
+        preview.tofile(folder / "preview.bin")
     return dict(frames=count, points=len(fused), partial=partial,
                 low=fused["xyz"].min(axis=0).tolist(),
                 high=fused["xyz"].max(axis=0).tolist())
