@@ -50,6 +50,32 @@ class Pipeline(unittest.TestCase):
         with self.assertRaises(ValueError):
             scan.process(self.file,self.root,limit=1)
 
+    def test_clipped_export_includes_boundaries_and_preserves_cache(self):
+        points = np.zeros(7, scan.POINT)
+        points["xyz"] = [[-1, 0, 1.2], [1, 2, 1.3], [0, 1, 1.25],
+                         [-2, 1, 1.2], [0, -1, 1.2], [0, 1, 1.19], [0, 1, 1.31]]
+        points["rgb"] = np.arange(21).reshape(7, 3)
+        cache = self.root / "points.bin"
+        points.tofile(cache)
+        clip = [-1, 1, 0, 2, 1.2, 1.3]
+        for ext in ['.ply', '.e57']:
+            output = self.file.with_suffix(ext)
+            self.assertEqual(scan.export(self.root, output, clip)['points'], 3)
+            if ext == '.ply':
+                payload = output.read_bytes().split(b'end_header\n', 1)[1]
+                self.assertEqual(payload, points[:3].view('u1').reshape(3, 16)[:, :15].tobytes())
+            else:
+                with pye57.E57(str(output)) as cloud:
+                    saved = cloud.read_scan_raw(0)
+                    for i, axis in enumerate('XYZ'):
+                        np.testing.assert_allclose(saved['cartesian'+axis], points['xyz'][:3,i], atol=1e-6)
+            before = output.read_bytes()
+            for bad in ([2,3,0,1,1,2], [1,-1,0,2,1,2], [np.nan,1,0,2,1,2], [1,2]):
+                with self.assertRaises(ValueError):
+                    scan.export(self.root, output, bad)
+                self.assertEqual(output.read_bytes(), before)
+        self.assertEqual(cache.read_bytes(), points.tobytes())
+
     def test_voxels(self):
         raw = np.zeros(3, scan.POINT)
         raw["xyz"][:,0] = [-.001,0,.001]

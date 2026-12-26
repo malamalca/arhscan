@@ -84,10 +84,19 @@ On the original PC, double-click **Start LidarScan.cmd** in the project folder. 
 1. Drag to orbit, right-drag to pan and scroll to zoom. The toolbar also offers top view, height coloring and fit.
 2. Select **Open scan** to load an iPhone `.arhscan` file. **Recent files** remembers the last ten successfully opened recordings, newest first. Paths are saved in `%LOCALAPPDATA%\Arhscan\recent-scans.json`. **Clear history** leaves the recordings intact. Changing voxel size, confidence or maximum depth reprocesses the original frames.
 3. **Point color → Balanced** estimates exposure and tint offsets from overlapping surfaces and blends repeated observations in each voxel. The correction takes a second pass over the recording. **Original** keeps the RGB from the selected sample. Switch between them without losing your viewing angle. Both modes use the same positions and leave the recording unchanged.
-4. Use **Export E57** or **Export binary PLY**. The preview draws up to 80,000 points with 8 bits per RGB channel. Both formats export the full filtered cloud with the selected point colors. Height coloring affects only the preview. If loading fails, the previous cloud stays selected. Check the displayed name before exporting.
+4. Use **Export E57** or **Export binary PLY**. The preview draws up to 80,000 points with 8 bits per RGB channel. Both formats export the full filtered cloud with the selected point colors by default. To export a section, use the [clipping planes](#clipping-planes-on-windows). Height coloring affects only the preview. If loading fails, the previous cloud stays selected. Check the displayed name before exporting.
 5. Open the E57 in Archicad or CloudCompare. Check a known length, the vertical axis and the color orientation. Local origin is the AR session's initial camera position. Set project elevation and building orientation separately.
 
 On a new Windows machine, install 64-bit Python 3.11 with the py launcher, Flutter (tested with 3.44.7), and Visual Studio C++ desktop build tools. Run **Setup Windows.cmd** once, then **Start LidarScan.cmd**. The setup downloads pinned Python wheels into .venv and builds the Windows release. During development use `flutter run -d windows`.
+
+## Clipping planes on Windows
+
+1. Open **Clipping planes** in the sidebar. Choose **Z** for a horizontal section, **Y** for a front section or **X** for a side section. Use **Top view**, **Front view** or **Side view** in the toolbar to look straight at the section.
+2. Drag the two range handles or enter minimum and maximum scan coordinates in metres and press Enter. The mint outline marks the lower coordinate and amber the upper. Try **100 mm slice**, then drag **Move slice** to shift both planes together.
+3. Adjust other axes to isolate a room. A dot marks each restricted axis. Collapse the panel to hide the outlines while retaining the cut. Only visible preview points can be picked for measurements. **Reset X**, **Reset Y** or **Reset Z** restores one axis. **Reset all** restores the whole cloud.
+4. For a cropped E57 or PLY, select **Export clipped region only** above the export buttons. The processor tests every reconstructed point against the six inclusive bounds and keeps the original coordinates and colors. A narrow slice may contain full-resolution points even when the preview is empty. The source recording and cache remain unchanged.
+
+The command line accepts the same bounds in X min, X max, Y min, Y max, Z min, Z max order. For example, append `--clip=-2,2,-2,2,0.95,1.05` to an export command.
 
 ## Align a building on Windows
 

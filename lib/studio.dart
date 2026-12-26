@@ -4,6 +4,7 @@ import 'dart:ui' show AppExitResponse;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'cloud.dart';
+import 'clip_panel.dart';
 import 'alignment.dart';
 import 'main.dart';
 import 'recent_scans.dart';
@@ -24,6 +25,9 @@ class _StudioState extends State<Studio> {
   String? path, error, busy;
   int spacing = 20, confidence = 1, range = 4, balanced = 1;
   Cloud? cloud;
+  ClipBox? clip;
+  int clipAxis = 2;
+  bool editClip = false, exportClip = false;
   ScanSet? aligned, retry;
   Map<String, dynamic>? report;
   late final AppLifecycleListener life;
@@ -215,7 +219,17 @@ class _StudioState extends State<Studio> {
         return;
       }
       final old = cache;
+      final sameScan =
+          mm != null || q != null || distance != null || color != null;
       setState(() {
+        if (sameScan && clip != null) {
+          clip = clip!.rebase(result);
+          if (!clip!.active) exportClip = false;
+        } else {
+          clip = ClipBox(result);
+          clipAxis = 2;
+          editClip = exportClip = false;
+        }
         path = input;
         aligned = scans;
         report = meta['alignment'];
@@ -249,25 +263,36 @@ class _StudioState extends State<Studio> {
       }
     }
   });
-  Future<void> save(String type) =>
-      guard('Exporting ${type.toUpperCase()}', () async {
-        final output = await dialogs.invokeMethod<String>(type);
-        if (output == null) {
-          return;
-        }
-        if (!output.toLowerCase().endsWith('.$type')) {
-          throw Exception('Choose a .$type filename.');
-        }
-        await run(['export', output, '--folder', cache!.path]);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Saved $output'),
-              duration: const Duration(seconds: 6),
-            ),
-          );
-        }
-      });
+  Future<void> save(String type) => guard(
+    'Exporting ${type.toUpperCase()}',
+    () async {
+      final output = await dialogs.invokeMethod<String>(type);
+      if (output == null) {
+        return;
+      }
+      if (!output.toLowerCase().endsWith('.$type')) {
+        throw Exception('Choose a .$type filename.');
+      }
+      final clipped = exportClip && clip?.active == true;
+      final saved = jsonDecode(
+        await run([
+          'export',
+          output,
+          '--folder',
+          cache!.path,
+          if (clipped) clip!.exportArgument,
+        ]),
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Saved ${number(saved["points"])} points to $output'),
+            duration: const Duration(seconds: 6),
+          ),
+        );
+      }
+    },
+  );
   String number(int value) => value.toString().replaceAllMapped(
     RegExp(r'(\d)(?=(\d{3})+$)'),
     (m) => '${m[1]},',
@@ -339,7 +364,8 @@ class _StudioState extends State<Studio> {
   );
   Widget sidebar() {
     final c = cloud;
-    return ColoredBox(
+    final box = clip;
+    return Material(
       color: panel,
       child: ListView(
         padding: const EdgeInsets.all(20),
@@ -384,6 +410,48 @@ class _StudioState extends State<Studio> {
               onPressed: busy == null ? showReport : null,
               child: const Text('Alignment report'),
             ),
+          if (box != null) ...[
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: busy != null
+                  ? null
+                  : () => setState(() => editClip = !editClip),
+              icon: Icon(
+                Icons.content_cut,
+                color: box.active || editClip ? mint : muted,
+              ),
+              label: Row(
+                children: [
+                  const Expanded(child: Text('Clipping planes')),
+                  Icon(editClip ? Icons.expand_less : Icons.expand_more),
+                ],
+              ),
+            ),
+            if (box.active || editClip)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  '${number(box.count)} / ${number(c!.rgb.length)} preview points inside',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: box.count == 0 ? Colors.amber : mint,
+                  ),
+                ),
+              ),
+            if (editClip)
+              AbsorbPointer(
+                absorbing: busy != null,
+                child: ClipPanel(
+                  box: box,
+                  axis: clipAxis,
+                  onAxis: (i) => setState(() => clipAxis = i),
+                  onChanged: (next) => setState(() {
+                    clip = next;
+                    if (!next.active) exportClip = false;
+                  }),
+                ),
+              ),
+          ],
           const Divider(height: 22, color: line),
           heading('RECONSTRUCTION'),
           options('Point color', balanced, {
@@ -407,6 +475,19 @@ class _StudioState extends State<Studio> {
             2: 'High only',
           }, (i) => load(path, scans: aligned, q: i)),
           const Divider(height: 22, color: line),
+          if (box?.active == true)
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              title: const Text(
+                'Export clipped region only',
+                style: TextStyle(fontSize: 14),
+              ),
+              value: exportClip,
+              onChanged: busy != null
+                  ? null
+                  : (v) => setState(() => exportClip = v!),
+            ),
           FilledButton.icon(
             onPressed: c == null || busy != null ? null : () => save('e57'),
             icon: const Icon(Icons.file_download_outlined),
@@ -418,10 +499,10 @@ class _StudioState extends State<Studio> {
             child: const Text('Export binary PLY'),
           ),
           const SizedBox(height: 12),
-          const Text(
-            'Full cloud   /   Meters   /   Z up',
+          Text(
+            '${exportClip ? "Clipped region" : "Full cloud"}   /   Meters   /   Z up',
             textAlign: TextAlign.center,
-            style: TextStyle(color: muted, fontSize: 12),
+            style: const TextStyle(color: muted, fontSize: 12),
           ),
         ],
       ),
@@ -436,7 +517,13 @@ class _StudioState extends State<Studio> {
         final view = Stack(
           fit: StackFit.expand,
           children: [
-            if (cloud != null) Viewer(cloud!, key: ValueKey(path)),
+            if (cloud != null)
+              Viewer(
+                cloud!,
+                key: ValueKey(path),
+                clip: clip,
+                guideAxis: editClip ? clipAxis : null,
+              ),
             if (busy != null)
               ColoredBox(
                 color: ink.withValues(alpha: .76),

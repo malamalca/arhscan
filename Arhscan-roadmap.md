@@ -71,7 +71,9 @@ The current viewer measures between sampled preview points. On Windows, refine s
 
 ### From a scan to a floor plan
 
-Set the ground floor elevation and align a reference wall with a project axis. Use a clipping box to isolate one room. Start with a horizontal cut 1.2 m above the floor and adjust its thickness until the walls and openings are legible.
+The [Windows clipping planes](README.md#clipping-planes-on-windows) isolate a room or a thin section along X, Y or Z. View the result from the top, front or side and optionally export the clipped region as E57 or PLY. For a plan, start with a horizontal cut 1.2 m above the floor and adjust its thickness until the walls and openings are legible.
+
+Next, let the user set the ground floor elevation and align a reference wall with a project axis.
 
 Fit lines to wall surfaces and flag possible doors and windows for review. Draw a section line to inspect changes in height. Suggest storey elevations from floors and ceilings, with manual correction where levels differ.
 

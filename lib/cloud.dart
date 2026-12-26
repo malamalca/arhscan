@@ -82,6 +82,80 @@ class Cloud {
   );
 }
 
+/// Bounds are in scan coordinates. Center them exactly as the renderer does,
+/// then share one visibility mask between painting and measurement picking.
+class ClipBox {
+  ClipBox(this.cloud, [List<RangeValues>? limits]) {
+    bounds = List.generate(3, (i) => RangeValues(cloud.low[i], cloud.high[i]));
+    ranges = List.unmodifiable(limits ?? bounds);
+    final planes = Float32List(6);
+    for (int i = 0; i < 3; i++) {
+      final center = (cloud.low[i] + cloud.high[i]) / 2;
+      planes[2 * i] = ranges[i].start;
+      planes[2 * i + 1] = ranges[i].end;
+      planes[2 * i] -= center;
+      planes[2 * i + 1] -= center;
+    }
+    centered = planes;
+    final xyz = cloud.xyz;
+    if (!active) {
+      count = xyz.length ~/ 3;
+      mask = null;
+      return;
+    }
+    final keep = Uint8List(xyz.length ~/ 3);
+    int total = 0;
+    for (int i = 0; i < keep.length; i++) {
+      final j = 3 * i;
+      if (xyz[j] >= planes[0] &&
+          xyz[j] <= planes[1] &&
+          xyz[j + 1] >= planes[2] &&
+          xyz[j + 1] <= planes[3] &&
+          xyz[j + 2] >= planes[4] &&
+          xyz[j + 2] <= planes[5]) {
+        keep[i] = 1;
+        total++;
+      }
+    }
+    count = total;
+    mask = keep;
+  }
+
+  final Cloud cloud;
+  late final List<RangeValues> bounds, ranges;
+  late final Float32List centered;
+  late final Uint8List? mask;
+  late final int count;
+  bool get active =>
+      ranges[0] != bounds[0] ||
+      ranges[1] != bounds[1] ||
+      ranges[2] != bounds[2];
+
+  ClipBox change(int axis, RangeValues value) {
+    final b = bounds[axis];
+    final lo = value.start.clamp(b.start, b.end);
+    final hi = value.end.clamp(lo, b.end);
+    return ClipBox(cloud, List.of(ranges)..[axis] = RangeValues(lo, hi));
+  }
+
+  // An uncut side follows a changed cloud extent on reconstruction.
+  ClipBox rebase(Cloud next) {
+    final updated = <RangeValues>[];
+    for (int i = 0; i < 3; i++) {
+      final r = ranges[i], b = bounds[i];
+      final lo = r.start == b.start ? next.low[i] : max(next.low[i], r.start);
+      final hi = r.end == b.end ? next.high[i] : min(next.high[i], r.end);
+      updated.add(
+        lo <= hi ? RangeValues(lo, hi) : RangeValues(next.low[i], next.high[i]),
+      );
+    }
+    return ClipBox(next, updated);
+  }
+
+  String get exportArgument =>
+      '--clip=${ranges.expand((r) => [r.start, r.end]).join(',')}';
+}
+
 /// Bucket-sort far to near in linear time. Each square has one exact ARGB
 /// color. A bounded vertex batch keeps all four indices within Uint16.
 class PointRenderer {
@@ -116,14 +190,19 @@ class PointRenderer {
     double pitch,
     double scale,
     double ox,
-    double oy,
-  ) {
+    double oy, {
+    Uint8List? mask,
+  }) {
     final x = cloud.xyz;
     final a = cos(yaw), b = sin(yaw), c = cos(pitch), d = sin(pitch);
     final radius = (scale * cloud.span / 540).clamp(.7, 2.0);
     _starts.fillRange(0, _bins, 0);
     int visible = 0;
     for (int i = 0; i < colors.length; i++) {
+      if (mask != null && mask[i] == 0) {
+        _depth[i] = _bins;
+        continue;
+      }
       final j = 3 * i;
       final side = x[j] * a - x[j + 1] * b;
       final forward = x[j] * b + x[j + 1] * a;
@@ -186,9 +265,17 @@ class PointRenderer {
 }
 
 class Viewer extends StatefulWidget {
-  const Viewer(this.cloud, {super.key, this.touch = false});
+  const Viewer(
+    this.cloud, {
+    super.key,
+    this.touch = false,
+    this.clip,
+    this.guideAxis,
+  });
   final Cloud cloud;
   final bool touch;
+  final ClipBox? clip;
+  final int? guideAxis;
   @override
   State<Viewer> createState() => _ViewerState();
 }
@@ -205,6 +292,9 @@ class _ViewerState extends State<Viewer> {
     if (widget.cloud != oldWidget.cloud) {
       picks.clear();
       if (widget.cloud.byScan == null) byScan = false;
+    } else if (widget.clip != oldWidget.clip) {
+      final mask = widget.clip?.mask;
+      if (mask != null && picks.any((i) => mask[i] == 0)) picks.clear();
     }
   }
 
@@ -217,6 +307,8 @@ class _ViewerState extends State<Viewer> {
     shift,
     byScan: byScan,
     picks: picks,
+    clip: widget.clip,
+    guideAxis: widget.guideAxis,
   );
   void pick(TapUpDetails event) {
     final size = viewport.currentContext!.size!;
@@ -308,7 +400,8 @@ class _ViewerState extends State<Viewer> {
           yaw = .59;
           pitch = .43;
         }),
-        selected: pitch != pi / 2,
+        selected:
+            pitch != pi / 2 && !(pitch == 0 && (yaw == 0 || yaw == pi / 2)),
         caption: 'Orbit',
       ),
       tool(
@@ -321,6 +414,20 @@ class _ViewerState extends State<Viewer> {
         selected: pitch == pi / 2,
         caption: 'Top',
       ),
+      if (!widget.touch)
+        for (final (label, icon, angle) in [
+          ('Front view', Icons.view_agenda_outlined, 0.0),
+          ('Side view', Icons.view_week_outlined, pi / 2),
+        ])
+          tool(
+            label,
+            icon,
+            () => setState(() {
+              yaw = angle;
+              pitch = 0;
+            }),
+            selected: pitch == 0 && yaw == angle,
+          ),
       const SizedBox(width: 8, height: 20, child: VerticalDivider(color: line)),
       tool(
         'Color by height',
@@ -421,6 +528,15 @@ class _ViewerState extends State<Viewer> {
             child: canvas,
           ),
         ),
+        if (widget.clip?.count == 0)
+          const IgnorePointer(
+            child: Center(
+              child: Text(
+                'No preview points inside clipping planes',
+                style: TextStyle(backgroundColor: ink, color: Colors.amber),
+              ),
+            ),
+          ),
         Positioned(
           top: 16,
           left: 16,
@@ -461,7 +577,11 @@ class Projection extends CustomPainter {
     this.shift, {
     this.byScan = false,
     this.picks = const [],
+    this.clip,
+    this.guideAxis,
   });
+  final ClipBox? clip;
+  final int? guideAxis;
   final Cloud cloud;
   final double yaw, pitch, zoom;
   final bool height;
@@ -477,7 +597,9 @@ class Projection extends CustomPainter {
     final t = tap - size.center(shift) - const Offset(0, 8);
     double best = 100, depth = double.infinity;
     int? result;
+    final mask = clip?.mask;
     for (int i = 0; i < x.length; i += 3) {
+      if (mask != null && mask[i ~/ 3] == 0) continue;
       final forward = x[i] * a + x[i + 1] * c;
       final dx = s * (x[i] * c - x[i + 1] * a) - t.dx;
       final dy = -s * (forward * b + x[i + 2] * d) - t.dy;
@@ -534,7 +656,45 @@ class Projection extends CustomPainter {
       s,
       ox,
       oy,
+      mask: clip?.mask,
     );
+    final axis = guideAxis, planes = clip?.centered;
+    // Face-on outlines coincide and can obscure the actual section edges.
+    final faceOn = switch (axis) {
+      0 => (a * d).abs() > .99999,
+      1 => (c * d).abs() > .99999,
+      2 => b.abs() > .99999,
+      _ => false,
+    };
+    if (axis != null && planes != null && !faceOn) {
+      // Draw the two selected faces of the box in the same world projection.
+      final a1 = (axis + 1) % 3, a2 = (axis + 2) % 3;
+      for (int side = 0; side < 2; side++) {
+        final v = List.filled(3, 0.0);
+        v[axis] = planes[axis * 2 + side];
+        final face = Path();
+        for (final corner in [0, 1, 3, 2]) {
+          v[a1] = planes[a1 * 2 + (corner & 1)];
+          v[a2] = planes[a2 * 2 + (corner >> 1)];
+          final p = at(v[0], v[1], v[2]);
+          if (corner == 0) {
+            face.moveTo(p.dx, p.dy);
+          } else {
+            face.lineTo(p.dx, p.dy);
+          }
+        }
+        face.close();
+        final color = side == 0 ? mint : Colors.amber;
+        canvas.drawPath(face, Paint()..color = color.withValues(alpha: .045));
+        canvas.drawPath(
+          face,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.3
+            ..color = color.withValues(alpha: .85),
+        );
+      }
+    }
     if (picks.isNotEmpty) {
       final brush = Paint()
         ..color = mint

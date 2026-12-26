@@ -332,12 +332,26 @@ def reconstruct(sources, folder, mm, minimum, limit, color):
                 high=fused["xyz"].max(axis=0).tolist())
 
 
-def export(folder, destination):
+def export(folder, destination, clip=None):
     import pye57
     points = np.fromfile(folder / "points.bin", POINT)
     ext = destination.suffix.lower()
     if ext not in (".e57", ".ply") or not len(points):
         raise ValueError("Expected a .ply or .e57 destination and processed points.")
+    if clip is not None:
+        limits = np.asarray(clip, dtype=np.float64)
+        if (limits.shape != (6,) or not np.isfinite(limits).all()
+                or np.any(limits[::2] > limits[1::2])
+                or np.any(np.abs(limits) > np.finfo(np.float32).max)):
+            raise ValueError("Expected finite, ordered X, Y and Z clipping bounds.")
+        # Match the inclusive planes and coordinate precision of the preview.
+        keep = np.ones(len(points), dtype=bool)
+        for axis, (low, high) in enumerate(limits.astype('f4').reshape(3, 2)):
+            xyz = points["xyz"][:, axis]
+            keep &= (xyz >= low) & (xyz <= high)
+        if not keep.any():
+            raise ValueError("No points inside the clipping planes. Widen the region or reset clipping.")
+        points = points[keep]
     with tempfile.NamedTemporaryFile(dir=destination.parent, suffix=ext, delete=False) as tmp:
         temp = Path(tmp.name)
     try:
@@ -427,6 +441,7 @@ def main():
     parser.add_argument("--color", choices=("balanced", "original"), default="balanced")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--lossless", action="store_true")
+    parser.add_argument("--clip", help="Export bounds in metres: xmin,xmax,ymin,ymax,zmin,zmax")
     args = parser.parse_args()
     if args.command == "demo":
         if args.file.exists():
@@ -440,7 +455,8 @@ def main():
         args.folder.mkdir(exist_ok=True, parents=True)
         print(json.dumps(process(args.file, args.folder, args.mm, args.confidence, args.range, args.color)))
     else:
-        print(json.dumps(export(args.folder, args.file)))
+        clip = None if args.clip is None else [float(v) for v in args.clip.split(",")]
+        print(json.dumps(export(args.folder, args.file, clip)))
 
 
 if __name__ == "__main__":
