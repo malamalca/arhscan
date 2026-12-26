@@ -53,7 +53,7 @@ class _ScanHomeState extends State<ScanHome> {
                   const Icon(Icons.view_in_ar_rounded, size: 54, color: mint),
                   const SizedBox(height: 12),
                   const Text(
-                    'Arhscan',
+                    'LidarScan',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 32,

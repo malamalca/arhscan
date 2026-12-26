@@ -119,8 +119,8 @@ class _Las extends _Writer {
     }
     final bytes = header.buffer.asUint8List()
       ..setAll(0, 'LASF'.codeUnits)
-      ..setAll(26, 'Arhscan LiDAR'.codeUnits)
-      ..setAll(58, 'Arhscan'.codeUnits);
+      ..setAll(26, 'LidarScan LiDAR'.codeUnits)
+      ..setAll(58, 'LidarScan'.codeUnits);
     file.setPositionSync(0);
     file.writeFromSync(bytes);
   }
@@ -352,7 +352,7 @@ class _E57 extends _Writer {
   <data3D type="Vector" allowHeterogeneousChildren="1">
     <vectorChild type="Structure">
       <guid type="String">${_guid()}</guid>
-      <name type="String">Arhscan</name>
+      <name type="String">LidarScan</name>
       <cartesianBounds type="Structure">$bounds</cartesianBounds>
       <colorLimits type="Structure">$limits</colorLimits>
       <points type="CompressedVector" fileOffset="48" recordCount="$count">

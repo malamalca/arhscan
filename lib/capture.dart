@@ -45,7 +45,7 @@ class _CaptureState extends State<Capture> with WidgetsBindingObserver {
             'Saved ${info?['name']}. Open Saved Scans to view or export it.';
       }
     } on PlatformException {
-      message = 'Check Files → On My iPhone → Arhscan for the recording.';
+      message = 'Check Files → On My iPhone → LidarScan for the recording.';
     } on MissingPluginException {
       message = 'The camera session ended.';
     }

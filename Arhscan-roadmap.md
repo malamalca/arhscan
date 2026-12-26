@@ -1,4 +1,4 @@
-# Arhscan development roadmap
+# LidarScan development roadmap
 
 The first goal is to help an architect leave a site with enough usable data to draw a floor plan. Start by showing where a scan needs another pass. Then make it easy to reopen the building on Windows, check dimensions and send reviewed linework to Archicad.
 
@@ -26,7 +26,7 @@ The first goal is to help an architect leave a site with enough usable data to d
 
 ## Field capture and project management
 
-Arhscan records short LiDAR segments offline on an iPhone. The main field risk is discovering a missing wall or a weak connection between rooms only after returning to the office.
+LidarScan records short LiDAR segments offline on an iPhone. The main field risk is discovering a missing wall or a weak connection between rooms only after returning to the office.
 
 ### Guidance during a scan
 

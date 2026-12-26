@@ -1,4 +1,4 @@
-# Arhscan 0.1
+# LidarScan
 
 An offline Flutter prototype for recording and viewing short LiDAR segments on iPhone and exporting colored, metric point clouds on iPhone and Windows. The Mac is needed for signing, compiling and testing the phone app.
 
@@ -51,7 +51,7 @@ The percentage above the camera view counts green cells among all observed cells
 
 ## Try it on Windows
 
-On the original PC, double-click **Start Arhscan.cmd** in the project folder. Keep the executable in its build folder so it can find the Python processor. The app builds a synthetic room at startup. The default 20 mm settings should show 24 frames, 107,970 points and bounds of about 4.00 × 3.70 × 2.90 m.
+On the original PC, double-click **Start LidarScan.cmd** in the project folder. Keep the executable in its build folder so it can find the Python processor. The app builds a synthetic room at startup. The default 20 mm settings should show 24 frames, 107,970 points and bounds of about 4.00 × 3.70 × 2.90 m.
 
 1. Drag to orbit, right-drag to pan and scroll to zoom. The toolbar also offers top view, height coloring and fit.
 2. Select **Open scan** to load an iPhone `.arhscan` file. **Recent files** remembers the last ten successfully opened recordings, newest first. Paths are saved in `%LOCALAPPDATA%\Arhscan\recent-scans.json`. **Clear history** leaves the recordings intact. Changing voxel size, confidence or maximum depth reprocesses the original frames.
@@ -59,7 +59,7 @@ On the original PC, double-click **Start Arhscan.cmd** in the project folder. Ke
 4. Use **Export E57** or **Export binary PLY**. The preview draws up to 80,000 points with 8 bits per RGB channel. Both formats export the full filtered cloud with the selected point colors. Height coloring affects only the preview. If loading fails, the previous cloud stays selected. Check the displayed name before exporting.
 5. Open the E57 in Archicad or CloudCompare. Check a known length, the vertical axis and the color orientation. Local origin is the AR session's initial camera position. Set project elevation and building orientation separately.
 
-On a new Windows machine, install 64-bit Python 3.11 with the py launcher, Flutter (tested with 3.44.7), and Visual Studio C++ desktop build tools. Run **Setup Windows.cmd** once, then **Start Arhscan.cmd**. The setup downloads pinned Python wheels into .venv and builds the Windows release. During development use `flutter run -d windows`.
+On a new Windows machine, install 64-bit Python 3.11 with the py launcher, Flutter (tested with 3.44.7), and Visual Studio C++ desktop build tools. Run **Setup Windows.cmd** once, then **Start LidarScan.cmd**. The setup downloads pinned Python wheels into .venv and builds the Windows release. During development use `flutter run -d windows`.
 
 ## Align a building on Windows
 
@@ -79,7 +79,7 @@ The [alignment notes and field test](ALIGNMENT.md) explain the acceptance checks
 - Start with a matte, well-lit corner, two adjoining rooms and a tape or laser measurement. Place a distinct colored object on the left to check orientation. Leave at least 1 GB of available storage.
 - Wait for tracking. Tap **Start scan**. Sweep slowly, approximately 1–3 m from the wall. Hold still briefly, then move sideways while keeping the corner in view. Check the [coverage colors and guidance](#scanning-quality-assistant).
 - **Pause** stops writing while tracking continues. Stay in the same area and resume. Move through a doorway, include the adjoining wall and return to the start. Try 30–60 seconds for the first recording.
-- Tap **Finish**, then **Saved Scans** and tap the filename to inspect the scan. Choose **Export → ARHSCAN** to transfer the recording. Alternatively use Files → On My iPhone → Arhscan. Copy the completed file to Windows using a shared folder or USB file sharing. The app never uploads a scan itself. **New Scan** keeps the previous file.
+- Tap **Finish**, then **Saved Scans** and tap the filename to inspect the scan. Choose **Export → ARHSCAN** to transfer the recording. Alternatively use Files → On My iPhone → LidarScan. Copy the completed file to Windows using a shared folder or USB file sharing. The app never uploads a scan itself. **New Scan** keeps the previous file.
 - Process at 20 mm and 4 m. Compare a known wall length and doorway width to external measurements. Check the return wall for doubling. Save the original recording for future corrections. Do not rely on unvalidated scans for construction dimensions.
 
 ## Scope and limits

@@ -81,7 +81,10 @@ void main() {
   });
 
   test('Published privacy policy matches the app', () {
-    final page = File('docs/privacy.html').readAsStringSync();
+    // Git may check the page out with Windows line endings.
+    final page = File(
+      'docs/privacy.html',
+    ).readAsStringSync().replaceAll('\r\n', '\n');
     for (final (title, body) in privacyPolicy) {
       expect(page, contains('<h2>$title</h2>\n<p>$body</p>'));
     }
@@ -97,7 +100,13 @@ void main() {
     expect(find.text('Privacy policy'), findsOneWidget);
     expect(find.byType(UiKitView), findsNothing);
     final licenses = find.text('Open-source licenses');
-    await tester.scrollUntilVisible(licenses, 300);
+    await tester.scrollUntilVisible(
+      licenses,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(licenses);
+    await tester.pumpAndSettle();
     await tester.tap(licenses);
     await tester.pumpAndSettle();
     expect(find.byType(LicensePage), findsOneWidget);

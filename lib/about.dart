@@ -6,19 +6,19 @@ import 'main.dart';
 const privacyPolicy = [
   (
     'No data collection',
-    'Arhscan has no account, ads, analytics or tracking. It does not connect to '
+    'LidarScan has no account, ads, analytics or tracking. It does not connect to '
         'the internet, and the developer receives none of your data.',
   ),
   (
     'Camera and LiDAR',
-    'The camera and LiDAR scanner turn on only after you tap New Scan. Arhscan '
+    'The camera and LiDAR scanner turn on only after you tap New Scan. LidarScan '
         'uses them to show the preview and to record depth, color and camera '
         'position. Recordings can show private rooms, objects or people. Ask for '
         'permission before scanning other people or their property.',
   ),
   (
     'Where scans are kept',
-    'Scans are saved in the Arhscan folder on this iPhone, which you can open in '
+    'Scans are saved in the LidarScan folder on this iPhone, which you can open in '
         'the Files app. They may be included in your iPhone backups, depending on '
         'your settings.',
   ),
@@ -30,7 +30,7 @@ const privacyPolicy = [
   ),
   (
     'Camera access',
-    'You can turn camera access off for Arhscan at any time in iPhone Settings. '
+    'You can turn camera access off for LidarScan at any time in iPhone Settings. '
         'Saved scans remain available.',
   ),
 ];
@@ -67,14 +67,14 @@ class About extends StatelessWidget {
             style: TextStyle(color: muted, height: 1.45),
           ),
           const SizedBox(height: 14),
-          const Text(
-            'For help, use App Support on Arhscan’s App Store page.',
+          const SelectableText(
+            'For help, email lidarscan@arhim.si.',
             style: TextStyle(color: muted, height: 1.45),
           ),
           const SizedBox(height: 20),
           OutlinedButton(
             onPressed: () =>
-                showLicensePage(context: context, applicationName: 'Arhscan'),
+                showLicensePage(context: context, applicationName: 'LidarScan'),
             child: const Text('Open-source licenses'),
           ),
         ],

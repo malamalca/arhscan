@@ -1,4 +1,4 @@
-# Release Arhscan on the App Store
+# Release LidarScan on the App Store
 
 Everything in the repository is prepared for version 1.0.0 (build 1). The steps below need your Apple account, a Mac and a LiDAR iPhone. Requirements were checked against Apple's documentation on December 26, 2026.
 
@@ -21,18 +21,13 @@ The app is iPhone only. The iPad settings would have failed upload validation be
 
 ## 1. Before the first upload
 
-- [ ] Use the existing Apple Developer team of ARHIM d.o.o., Team ID `RUTH2P4SPV`. Check at [developer.apple.com/account](https://developer.apple.com/account) that the membership is active and that no agreements are waiting. Your Apple account needs the Account Holder, Admin or App Manager role to create the app.
-- [ ] If your test installs were signed with another team, export the scans you want to keep. You may have to delete the old app and its scans before installing the new one.
-- [ ] Confirm the bundle ID. The project uses `com.arhscan.arhscan`. If you signed test builds with another ID, set that one in Xcode under **Runner → Signing & Capabilities**. It cannot change after the first upload.
-- [ ] On the Mac, create the signing file from the repository root. Git ignores it.
-
-  ```bash
-  echo "DEVELOPMENT_TEAM = RUTH2P4SPV" > ios/Flutter/Signing.xcconfig
-  ```
-
-- [ ] Push `docs/` to `main`. On GitHub open **Settings → Pages**, choose **Deploy from a branch**, `main`, `/docs`. Then open both addresses. Apple rejects the app if they do not load.
-  - Support: https://malamalca.github.io/arhscan/
-  - Privacy: https://malamalca.github.io/arhscan/privacy.html
+- [ ] Use the existing Apple Developer team of ARHIM d.o.o., Team ID `RUTH2P4SPV`. Check at [developer.apple.com/account](https://developer.apple.com/account) that the membership is active and that no agreements are waiting. The Xcode project already selects this team. Your Apple account needs the Account Holder, Admin or App Manager role to create the app.
+- [ ] Test installs named Arhscan used another bundle ID. LidarScan installs beside them and cannot see their scans. Export the scans you want to keep before deleting the old app.
+- [ ] Confirm the bundle ID. Register `si.arhim.lidarscan` in the ARHIM team. Automatic signing in Xcode does this on the first build. The ID cannot change after the first upload.
+- [ ] Check that `lidarscan@arhim.si` receives mail. The app and the support page show this address.
+- [x] Upload `docs/index.html` and `docs/privacy.html` to the `lidarscan` folder on ARHIM's website. They need no other files. Both were online and matched these files on December 26, 2026. Apple rejects the app if they do not load. Upload them again whenever they change here.
+  - Support: https://www.arhim.si/lidarscan/
+  - Privacy: https://www.arhim.si/lidarscan/privacy.html
 
 ## 2. Test on a LiDAR iPhone
 
@@ -78,11 +73,11 @@ For each later upload raise the version in `pubspec.yaml`, for example `1.0.1+2`
 
 ## 5. App Store Connect
 
-Create the app: iOS, English (U.S.), your bundle ID, any SKU such as `arhscan-ios`. Copy the text from `appstore/metadata/en-US`.
+Create the app: iOS, English (U.S.), your bundle ID, any SKU such as `lidarscan-ios`. Copy the text from `appstore/metadata/en-US`.
 
 | Section | Answer |
 | --- | --- |
-| Name and subtitle | `name.txt`, `subtitle.txt`. The name must be free on the App Store. |
+| Name and subtitle | `name.txt`, `subtitle.txt`. The name must be free on the App Store. If LidarScan is taken, use `LidarScan: Point Clouds`. |
 | Category | Utilities, secondary Productivity |
 | App Privacy | **Data Not Collected**, plus the privacy policy address |
 | Age rating | Answer **No** or **None** to every question. The expected result is 4+. |

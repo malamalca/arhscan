@@ -1,1 +1,1 @@
-Arhscan: LiDAR Scanner
+LidarScan

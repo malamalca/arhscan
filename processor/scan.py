@@ -1,4 +1,4 @@
-"""Arhscan v1. All lengths are metres unless the argument name specifies mm."""
+"""LidarScan recordings (.arhscan v1). All lengths are metres unless the argument name specifies mm."""
 import argparse
 import json
 import os
@@ -23,7 +23,7 @@ def frames(path):
     with open(path, "rb") as f:
         magic = f.read(8)
         if magic not in (MAGIC, COMPRESSED):
-            raise ValueError("Select an Arhscan v1 or v2 recording.")
+            raise ValueError("Select an .arhscan v1 or v2 recording.")
         while header := f.read(HEADER.size):
             if len(header) != HEADER.size:
                 yield None
@@ -46,7 +46,7 @@ def frames(path):
                 size, checksum = BLOCK.unpack(marker)
                 expected = w*h*PIXEL.itemsize
                 if not 0 < size <= expected:
-                    raise ValueError("Invalid Arhscan frame length.")
+                    raise ValueError("Invalid .arhscan frame length.")
                 payload = f.read(size)
                 if len(payload) < size:
                     yield None
@@ -56,11 +56,11 @@ def frames(path):
                     try:
                         payload = codec.decompress(payload, expected+1)
                     except zlib.error as exc:
-                        raise ValueError("Damaged Arhscan compressed frame.") from exc
+                        raise ValueError("Damaged .arhscan compressed frame.") from exc
                     if len(payload) != expected or not codec.eof or codec.unused_data:
-                        raise ValueError("Invalid Arhscan compressed frame.")
+                        raise ValueError("Invalid .arhscan compressed frame.")
                 if zlib.adler32(payload) != checksum:
-                    raise ValueError("Arhscan frame checksum mismatch. Recopy the recording.")
+                    raise ValueError(".arhscan frame checksum mismatch. Recopy the recording.")
                 pixels = np.frombuffer(payload, PIXEL)
             else:
                 pixels = np.fromfile(f, PIXEL, count=w*h)
@@ -347,7 +347,7 @@ def export(folder, destination):
             fields.update({"color"+color: points["rgb"][:, i].copy()
                            for i, color in enumerate(("Red", "Green", "Blue"))})
             with pye57.E57(str(temp), mode="w") as out:
-                out.write_scan_raw(fields, name="Arhscan")
+                out.write_scan_raw(fields, name="LidarScan")
         else:
             header = ("ply\nformat binary_little_endian 1.0\n"
                       f"element vertex {len(points)}\n"

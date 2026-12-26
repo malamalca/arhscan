@@ -9,13 +9,13 @@ const muted = Color(0xffa3b2b9);
 const panel = Color(0xff182024);
 const line = Color(0xff304045);
 
-void main() => runApp(const Arhscan());
+void main() => runApp(const LidarScan());
 
-class Arhscan extends StatelessWidget {
-  const Arhscan({super.key});
+class LidarScan extends StatelessWidget {
+  const LidarScan({super.key});
   @override
   Widget build(BuildContext context) => MaterialApp(
-    title: 'Arhscan',
+    title: 'LidarScan',
     debugShowCheckedModeBanner: false,
     theme: ThemeData(
       brightness: Brightness.dark,
@@ -56,7 +56,7 @@ class Brand extends StatelessWidget {
       Icon(Icons.view_in_ar_rounded, size: 29, color: mint),
       SizedBox(width: 9),
       Text(
-        'Arhscan',
+        'LidarScan',
         style: TextStyle(
           fontSize: 22,
           fontWeight: FontWeight.w700,

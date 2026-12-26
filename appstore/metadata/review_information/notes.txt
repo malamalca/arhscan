@@ -1,4 +1,4 @@
-Arhscan needs a physical iPhone with a rear LiDAR scanner (iPhone 12 Pro or later Pro / Pro Max model). There is no iOS device capability key for LiDAR, so the app checks for it at runtime. On an iPhone without LiDAR, New Scan shows a message that LiDAR is required and the close button returns to the menu.
+LidarScan needs a physical iPhone with a rear LiDAR scanner (iPhone 12 Pro or later Pro / Pro Max model) running iOS 15 or later. There is no iOS device capability key for LiDAR, so the app checks for it at runtime. On an iPhone without LiDAR, New Scan shows a message that LiDAR is required and the close button returns to the menu.
 
 No account, sign-in, purchase or network connection is needed. The app has no third-party SDKs, analytics or ads.
 

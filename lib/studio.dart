@@ -38,7 +38,7 @@ class _StudioState extends State<Studio> {
         if (busy != null) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-              content: Text('Finish processing before closing Arhscan.'),
+              content: Text('Finish processing before closing LidarScan.'),
             ),
           );
           return AppExitResponse.cancel;
@@ -74,7 +74,7 @@ class _StudioState extends State<Studio> {
     final python = '$root\\.venv\\Scripts\\python.exe';
     if (!File(python).existsSync()) {
       throw Exception(
-        'Run Setup Windows.cmd in the Arhscan project. Keep the executable in its build folder.',
+        'Run Setup Windows.cmd in the LidarScan project. Keep the executable in its build folder.',
       );
     }
     final r = await Process.run(
@@ -168,7 +168,7 @@ class _StudioState extends State<Studio> {
     int? distance,
     int? color,
   }) => guard(scans == null ? 'Processing frames' : 'Aligning scans', () async {
-    final target = await Directory.systemTemp.createTemp('Arhscan-');
+    final target = await Directory.systemTemp.createTemp('LidarScan-');
     final source = input ?? '${target.path}\\Demo.arhscan';
     final newSpacing = mm ?? spacing,
         newConfidence = q ?? confidence,

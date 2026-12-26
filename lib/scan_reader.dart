@@ -18,7 +18,7 @@ typedef PointSink = void Function(double x, double y, double z, int sample);
     final magic = String.fromCharCodes(input.readSync(8));
     if (magic != 'ARHSCAN1' && magic != 'ARHSCAN2') {
       throw const FormatException(
-        'This file is not a supported Arhscan recording.',
+        'This file is not a supported .arhscan recording.',
       );
     }
     final v2 = magic == 'ARHSCAN2';

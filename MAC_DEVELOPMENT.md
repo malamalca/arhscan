@@ -1,4 +1,4 @@
-# Arhscan · Mac development guide
+# LidarScan · Mac development guide
 
 **First goal** — Capture a real corner on an iPhone, transfer the recording to Windows, then check scale, orientation and RGB in a point cloud viewer. Until that works, keep scans short and retain the original files.
 
@@ -40,7 +40,7 @@ A bundle can contain commits that have not reached GitHub. Inspect differences w
 
 - Install the full Xcode app and finish its initial setup, including the iOS SDK. Use an Xcode release compatible with the iOS version on your phone.
 - Install Flutter stable. The Windows baseline used Flutter 3.44.7 with Dart 3.12.2. The package requires Dart 3.12 or later within the 3.x series. Starting with the same Flutter release helps keep dependency changes separate from porting issues.
-- Use an iPhone with a rear LiDAR scanner in portrait. The project's iOS deployment target is 15.0. A simulator can help with UI work but cannot verify depth capture.
+- Use an iPhone with a rear LiDAR scanner in portrait. The app requires iOS 15 or later. A simulator can help with UI work but cannot verify depth capture.
 - Check [Flutter's iOS setup guide](https://docs.flutter.dev/platform-integration/ios/setup) for Xcode components, trust, and device setup.
 
 From the directory containing `pubspec.yaml`, run the checks below. Focus on the Flutter and iOS sections of the doctor report.
@@ -70,8 +70,8 @@ open ios/Runner.xcworkspace
 ## 3. Sign, install and test
 
 1. Connect the unlocked iPhone to the Mac and trust the computer. Enable Developer Mode if prompted. Check that `flutter devices` lists the phone.
-2. In Xcode add your Apple account. Select the blue **Runner** project, then **TARGETS → Runner → Signing & Capabilities**. Enable automatic signing, select your team and replace the example bundle ID with a unique reverse-domain identifier. If Xcode reports signing errors on RunnerTests, use the same team and a distinct test bundle ID.
-3. Keep your previous signing team and bundle ID when updating an existing installation. Avoid uninstalling the app, which can remove recordings. Select the **Runner** scheme and physical phone. Confirm **Product → Scheme → Edit Scheme → Run → Info → Build Configuration** is **Release**. Press **⌘R**. Close the app, disconnect the cable and reopen it from the Home Screen. Check that the centered menu appears and camera access is requested only after tapping **New Scan**. If Xcode still installs Debug, use `flutter run --release -d DEVICE_ID` after signing.
+2. In Xcode add your Apple account. Select the blue **Runner** project, then **TARGETS → Runner → Signing & Capabilities**. Enable automatic signing and select the ARHIM d.o.o. team. Keep the bundle ID `si.arhim.lidarscan`. If Xcode reports signing errors on RunnerTests, use the same team and a distinct test bundle ID.
+3. Keep the signing team and bundle ID when updating an existing installation. Earlier test builds named Arhscan had another bundle ID, so export their scans before deleting them. Avoid uninstalling the app, which can remove recordings. Select the **Runner** scheme and physical phone. Confirm **Product → Scheme → Edit Scheme → Run → Info → Build Configuration** is **Release**. Press **⌘R**. Close the app, disconnect the cable and reopen it from the Home Screen. Check that the centered menu appears and camera access is requested only after tapping **New Scan**. If Xcode still installs Debug, use `flutter run --release -d DEVICE_ID` after signing.
 4. Run **Product → Test** or **⌘U** on the Runner scheme. The [native tests](ios/RunnerTests/RunnerTests.swift) check the 96-byte header, compression round trip, checksum and repeat filter. These tests run without exercising LiDAR.
 5. Check `git diff -- ios/Runner.xcodeproj/project.pbxproj` after configuring signing. Review changes before committing. Keep personal development team settings, signing certificates, provisioning profiles and recordings out of shared commits.
 
@@ -136,11 +136,11 @@ Use a bright, matte room with a door, a colored item on one side and at least on
 | Turn quickly, then return to the same corner | Watch for motion or tracking warnings, followed by recovery. A one second gap in saved frames should prompt a drift check when depth returns. |
 | Pause for five seconds and move slightly | The image continues updating. Frame count, file size and multi-angle percentage stay fixed. Resume should not report drift from the pause. |
 | Resume, sweep through a doorway and return | Recording continues when tracking is normal. Inspect the first wall for double edges later. Finish after about 30–60 seconds. |
-| Finish, share and start a new scan | The finished file remains in **Files → On My iPhone → Arhscan**. A new recording has a separate filename. |
+| Finish, share and start a new scan | The finished file remains in **Files → On My iPhone → LidarScan**. A new recording has a separate filename. |
 | Transfer the completed file to Windows | **Open scan** loads the recording. Check the displayed filename, frame count and bounds. No partial-frame warning is expected for a normal stop. |
 | Export E57 and reopen independently | Check Z up, meter scale, color alignment, left/right placement, and a known dimension in CloudCompare or Archicad. Measure the error and retain the original file. |
 
-On the existing Windows machine, launch **Start Arhscan.cmd** from the project root. For a fresh Windows clone run **Setup Windows.cmd** first. Start with **20 mm**, **4 m**, **Medium + high**. The Windows preview draws a sample and overlapping points may show through. Export uses the full filtered cloud. The local origin is the initial AR session camera position, which may precede the recording. A negative floor elevation is normal.
+On the existing Windows machine, launch **Start LidarScan.cmd** from the project root. For a fresh Windows clone run **Setup Windows.cmd** first. Start with **20 mm**, **4 m**, **Medium + high**. The Windows preview draws a sample and overlapping points may show through. Export uses the full filtered cloud. The local origin is the initial AR session camera position, which may precede the recording. A negative floor elevation is normal.
 
 A segment stops at around 1 GB or 600,000 observed coverage cells. The processor limits output to six million voxels. Increase spacing on large recordings. Voxel size describes point selection, not the measurement error.
 
@@ -168,7 +168,7 @@ Viewer and version / pass or follow-up / first reproducible error
 | Xcode or the iPhone SDK cannot be found | Inspect `xcode-select -p` and Xcode's command line tools selection. Start full Xcode and finish platform installation. Rerun the SDK check. |
 | Missing Generated.xcconfig, Flutter framework or generated package | Run `flutter pub get` and the unsigned build from the repository root. Open the workspace. Do not copy generated Windows build directories to the Mac. |
 | Unsigned build succeeds but installation fails | Check team, bundle ID, device support, trust and Developer Mode. Resolve the specific signing message in Xcode. |
-| Camera access was denied | Allow camera access for Arhscan in iOS Settings and relaunch the app. |
+| Camera access was denied | Allow camera access for LidarScan in iOS Settings and relaunch the app. |
 | Start stays disabled | Read the hint, verify rear LiDAR capability, move slowly toward a textured wall and check tracking plus `sceneDepth?.confidenceMap`. |
 | Black preview or missing native method | Check the first Xcode console error, platform view registration and channel ID. Perform a full rebuild after native edits. |
 | Preview is correct but export is mirrored or shifted | Check intrinsics scaling, column-major camera pose and sensor orientation in the writer and reader. Compare the native header test with the Python fixture. |
