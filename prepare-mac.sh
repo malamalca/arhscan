@@ -17,7 +17,8 @@ flutter --version
 flutter pub get
 flutter analyze --no-pub
 flutter test --no-pub
-flutter build ios --debug --no-codesign --no-pub
+flutter build ios --release --no-codesign --no-pub
 echo "Unsigned build complete. In Xcode choose Runner, Signing & Capabilities."
-echo "Select a team, enter a unique bundle identifier and run on your LiDAR iPhone."
+echo "Use your original team and bundle identifier to keep your scans."
+echo "Run Runner in Release on your LiDAR iPhone, then reopen from its Home Screen."
 open ios/Runner.xcworkspace

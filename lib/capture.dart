@@ -4,20 +4,58 @@ import 'package:flutter/services.dart';
 import 'main.dart';
 
 class Capture extends StatefulWidget {
-  const Capture({super.key});
+  const Capture({super.key, required this.onExit});
+  final ValueChanged<String?> onExit;
   @override
   State<Capture> createState() => _CaptureState();
 }
 
-class _CaptureState extends State<Capture> {
+class _CaptureState extends State<Capture> with WidgetsBindingObserver {
   MethodChannel? bridge;
   Timer? timer;
   Map state = {};
   String? failure;
   bool waiting = false, polling = false;
   bool compact = true;
+  bool closing = false;
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState lifecycle) {
+    if (lifecycle == AppLifecycleState.paused) unawaited(close());
+  }
+
+  Future<void> close([Map? saved]) async {
+    if (closing || !mounted) return;
+    closing = true;
+    timer?.cancel();
+    String? message;
+    try {
+      final finalState = await bridge?.invokeMapMethod<String, dynamic>(
+        'close',
+      );
+      final info = saved ?? finalState;
+      if (info?['mode'] == 'saved') {
+        message =
+            info?['error'] as String? ??
+            'Saved ${info?['name']}. Tap Export Scan to share it.';
+      }
+    } on PlatformException {
+      message = 'Check Files → On My iPhone → Arhscan for the recording.';
+    } on MissingPluginException {
+      message = 'The camera session ended.';
+    }
+    if (mounted) widget.onExit(message);
+  }
+
   void attach(int id) {
+    if (!mounted || closing) return;
     bridge = MethodChannel('arhscan/camera/$id');
+    unawaited(call('status'));
     timer?.cancel();
     timer = Timer.periodic(
       const Duration(milliseconds: 350),
@@ -27,13 +65,14 @@ class _CaptureState extends State<Capture> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     timer?.cancel();
     super.dispose();
   }
 
   Future<void> call(String name) async {
     final poll = name == 'status';
-    if (waiting || bridge == null || (poll && polling)) {
+    if (closing || waiting || bridge == null || (poll && polling)) {
       return;
     }
     if (poll) {
@@ -46,7 +85,11 @@ class _CaptureState extends State<Capture> {
     }
     try {
       final result = await bridge!.invokeMapMethod<String, dynamic>(name);
-      if (mounted && result != null) {
+      if (mounted && !closing && result != null) {
+        if (result['mode'] == 'saved') {
+          await close(result);
+          return;
+        }
         setState(() => state = result);
       }
     } catch (e) {
@@ -66,8 +109,7 @@ class _CaptureState extends State<Capture> {
   Widget build(BuildContext context) {
     final mode = state['mode'] ?? 'ready',
         live = mode == 'recording',
-        paused = mode == 'paused',
-        saved = mode == 'saved';
+        paused = mode == 'paused';
     final ok = state['tracking'] == true;
     final hint =
         failure ?? state['error'] ?? state['hint'] ?? 'Starting LiDAR…';
@@ -109,6 +151,15 @@ class _CaptureState extends State<Capture> {
                 children: [
                   Row(
                     children: [
+                      if (!live && !paused)
+                        IconButton(
+                          tooltip: 'Close camera',
+                          onPressed: waiting ? null : () => close(),
+                          icon: const Icon(Icons.close),
+                          style: IconButton.styleFrom(
+                            backgroundColor: Colors.black45,
+                          ),
+                        ),
                       const Expanded(
                         child: FittedBox(
                           alignment: Alignment.centerLeft,
@@ -161,58 +212,48 @@ class _CaptureState extends State<Capture> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        if (saved)
-                          Text(
-                            state['name'] ?? '',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              color: mint,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
                         Text(
                           hint,
                           textAlign: TextAlign.center,
                           style: TextStyle(
-                            color: ok || saved ? Colors.white : Colors.amber,
+                            color: ok ? Colors.white : Colors.amber,
                           ),
                         ),
                         const SizedBox(height: 10),
-                        if (!saved)
-                          const Wrap(
-                            alignment: WrapAlignment.center,
-                            spacing: 14,
-                            runSpacing: 6,
-                            children: [
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(Icons.circle, color: mint, size: 10),
-                                  SizedBox(width: 5),
-                                  Text(
-                                    'Repeated',
-                                    style: TextStyle(fontSize: 13),
-                                  ),
-                                ],
-                              ),
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.circle,
-                                    color: Colors.amber,
-                                    size: 10,
-                                  ),
-                                  SizedBox(width: 5),
-                                  Text(
-                                    'First pass',
-                                    style: TextStyle(fontSize: 13),
-                                  ),
-                                ],
-                              ),
-                              Text('0.25–5 m', style: TextStyle(fontSize: 13)),
-                            ],
-                          ),
+                        const Wrap(
+                          alignment: WrapAlignment.center,
+                          spacing: 14,
+                          runSpacing: 6,
+                          children: [
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.circle, color: mint, size: 10),
+                                SizedBox(width: 5),
+                                Text(
+                                  'Repeated',
+                                  style: TextStyle(fontSize: 13),
+                                ),
+                              ],
+                            ),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.circle,
+                                  color: Colors.amber,
+                                  size: 10,
+                                ),
+                                SizedBox(width: 5),
+                                Text(
+                                  'First pass',
+                                  style: TextStyle(fontSize: 13),
+                                ),
+                              ],
+                            ),
+                            Text('0.25–5 m', style: TextStyle(fontSize: 13)),
+                          ],
+                        ),
                         const SizedBox(height: 12),
                         if (mode == 'ready') ...[
                           SegmentedButton<bool>(
@@ -266,28 +307,7 @@ class _CaptureState extends State<Capture> {
                               ),
                             ],
                           ),
-                        if (saved)
-                          Row(
-                            children: [
-                              Expanded(
-                                child: OutlinedButton(
-                                  onPressed: waiting ? null : () => call('new'),
-                                  child: const Text('New scan'),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: FilledButton.icon(
-                                  onPressed: waiting
-                                      ? null
-                                      : () => call('share'),
-                                  icon: const Icon(Icons.ios_share),
-                                  label: const Text('Share'),
-                                ),
-                              ),
-                            ],
-                          ),
-                        if (!live && !paused && !saved)
+                        if (!live && !paused)
                           FilledButton.icon(
                             onPressed: waiting || !ok
                                 ? null

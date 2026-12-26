@@ -4,6 +4,22 @@ import Compression
 @testable import Runner
 
 final class RunnerTests: XCTestCase {
+    func testLibraryListsRecordingsWithoutCamera() throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: folder) }
+        let old = folder.appendingPathComponent("Earlier.arhscan")
+        try Data(repeating: 1, count: 124).write(to: old)
+        try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1600000000)], ofItemAtPath: old.path)
+        try Data(repeating: 2, count: 206).write(to: folder.appendingPathComponent("Recent.arhscan"))
+        try ScanFormat.magic.write(to: folder.appendingPathComponent("Empty.arhscan"))
+        try Data(repeating: 3, count: 190).write(to: folder.appendingPathComponent("Other.txt"))
+        let rows = try ScanLibrary.list(in: folder)
+        XCTAssertEqual(rows.compactMap { $0["name"] as? String }, ["Recent.arhscan", "Earlier.arhscan"])
+        XCTAssertEqual(rows.first?["bytes"] as? Int, 206)
+    }
+
     func testFrameHeaderMatchesDesktop() {
         var pose = matrix_identity_float4x4
         pose.columns.3 = SIMD4<Float>(1,2,3,1)

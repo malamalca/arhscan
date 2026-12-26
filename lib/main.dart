@@ -1,7 +1,7 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'studio.dart';
-import 'capture.dart';
+import 'scan_home.dart';
 
 const mint = Color(0xff65ebc3);
 const ink = Color(0xff101518);
@@ -43,7 +43,7 @@ class Arhscan extends StatelessWidget {
         ),
       ),
     ),
-    home: Platform.isIOS ? const Capture() : const Studio(),
+    home: Platform.isIOS ? const ScanHome() : const Studio(),
   );
 }
 

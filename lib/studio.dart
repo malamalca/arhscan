@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'cloud.dart';
 import 'main.dart';
+import 'recent_scans.dart';
 
 class Studio extends StatefulWidget {
   const Studio({super.key});
@@ -24,6 +25,7 @@ class _StudioState extends State<Studio> {
   Cloud? cloud;
   late final AppLifecycleListener life;
   bool closing = false;
+  final recent = RecentScans.forUser();
 
   @override
   void initState() {
@@ -109,7 +111,7 @@ class _StudioState extends State<Studio> {
     try {
       final file = await dialogs.invokeMethod<String>('open');
       if (file != null && mounted) {
-        await load(file);
+        await load(file, remember: true);
       }
     } catch (e) {
       if (mounted) {
@@ -120,6 +122,7 @@ class _StudioState extends State<Studio> {
 
   Future<void> load(
     String? input, {
+    bool remember = false,
     int? mm,
     int? q,
     int? distance,
@@ -132,6 +135,11 @@ class _StudioState extends State<Studio> {
         newRange = distance ?? range,
         newBalance = color ?? balanced;
     try {
+      if (input != null && !await File(input).exists()) {
+        throw Exception(
+          'This recording is unavailable. Reconnect its drive or use Open scan to locate it.\n\n$input',
+        );
+      }
       if (input == null) {
         await run(['demo', source]);
       }
@@ -168,6 +176,19 @@ class _StudioState extends State<Studio> {
         range = newRange;
         balanced = newBalance;
       });
+      if (remember && input != null) {
+        try {
+          await recent.save([input, ...await recent.read()]);
+        } on FileSystemException {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Scan opened. Could not save recent files.'),
+              ),
+            );
+          }
+        }
+      }
       if (old != null) {
         await old.delete(recursive: true);
       }
@@ -412,21 +433,34 @@ class _StudioState extends State<Studio> {
                     heading('POINT CLOUD STUDIO'),
                   ],
                   const Spacer(),
-                  if (path != null && box.maxWidth > 480)
+                  if (path != null && box.maxWidth > 590)
                     TextButton(
                       onPressed: busy == null ? () => load(null) : null,
                       child: const Text('Load sample'),
                     ),
-                  const SizedBox(width: 12),
-                  OutlinedButton.icon(
-                    onPressed: busy == null ? open : null,
-                    icon: const Icon(
-                      Icons.folder_open_outlined,
-                      size: 20,
-                      color: mint,
-                    ),
-                    label: const Text('Open scan'),
+                  RecentButton(
+                    store: recent,
+                    compact: box.maxWidth < 550,
+                    busy: busy != null,
+                    onOpen: (file) => load(file, remember: true),
                   ),
+                  const SizedBox(width: 8),
+                  if (box.maxWidth < 370)
+                    IconButton(
+                      onPressed: busy == null ? open : null,
+                      tooltip: 'Open scan',
+                      icon: const Icon(Icons.folder_open_outlined, color: mint),
+                    )
+                  else
+                    OutlinedButton.icon(
+                      onPressed: busy == null ? open : null,
+                      icon: const Icon(
+                        Icons.folder_open_outlined,
+                        size: 20,
+                        color: mint,
+                      ),
+                      label: const Text('Open scan'),
+                    ),
                 ],
               ),
             ),

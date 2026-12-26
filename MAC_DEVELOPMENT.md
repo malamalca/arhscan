@@ -6,7 +6,7 @@ The Mac builds the iOS app. The Windows application processes recordings and exp
 
 ## 1. Get the code
 
-**Local compression and color update.** This version is supplied as `arhscan.bundle`. GitHub may still hold the previous version. To update a clean existing checkout with the file in Downloads, run these commands from the repository root. Check `git status` first and save any local work, especially Xcode signing changes.
+**Local update for the start screen, standalone launch and compressed scans.** This version is supplied as `arhscan.bundle`. GitHub may still hold the previous version. To update a clean existing checkout with the file in Downloads, run these commands from the repository root. Check `git status` first and save any local work, especially Xcode signing changes.
 
 ```bash
 git status -sb
@@ -55,7 +55,7 @@ flutter doctor -v
 bash prepare-mac.sh
 ```
 
-The [setup script](prepare-mac.sh) checks Xcode, resolves Flutter packages, runs analysis and widget tests, builds an unsigned debug app, and opens `ios/Runner.xcworkspace`. It stops on the first failure. The first run may download SDK artifacts. The unsigned build checks compilation. Installing on a phone requires signing.
+The [setup script](prepare-mac.sh) checks Xcode, resolves Flutter packages, runs analysis and widget tests, builds an unsigned release app, and opens `ios/Runner.xcworkspace`. It stops on the first failure. The first run may download SDK artifacts. The unsigned build checks compilation. Installing on a phone requires signing.
 
 If a step fails, run the matching command below from the repository root to isolate it. Keep the first compiler error and its file and line number.
 
@@ -63,7 +63,7 @@ If a step fails, run the matching command below from the repository root to isol
 flutter pub get
 flutter analyze --no-pub
 flutter test --no-pub -r expanded
-flutter build ios --debug --no-codesign --no-pub
+flutter build ios --release --no-codesign --no-pub
 open ios/Runner.xcworkspace
 ```
 
@@ -71,7 +71,7 @@ open ios/Runner.xcworkspace
 
 1. Connect the unlocked iPhone to the Mac and trust the computer. Enable Developer Mode if prompted. Check that `flutter devices` lists the phone.
 2. In Xcode add your Apple account. Select the blue **Runner** project, then **TARGETS → Runner → Signing & Capabilities**. Enable automatic signing, select your team and replace the example bundle ID with a unique reverse-domain identifier. If Xcode reports signing errors on RunnerTests, use the same team and a distinct test bundle ID.
-3. Select the **Runner** scheme and the physical iPhone. Use **Product → Run** or **⌘R**. Grant camera access. With normal tracking, the camera preview should appear and **Start scan** should become available.
+3. Keep your previous signing team and bundle ID when updating an existing installation. Avoid uninstalling the app, which can remove recordings. Select the **Runner** scheme and physical phone. Confirm **Product → Scheme → Edit Scheme → Run → Info → Build Configuration** is **Release**. Press **⌘R**. Close the app, disconnect the cable and reopen it from the Home Screen. Check that the centered menu appears and camera access is requested only after tapping **New Scan**. If Xcode still installs Debug, use `flutter run --release -d DEVICE_ID` after signing.
 4. Run **Product → Test** or **⌘U** on the Runner scheme. The [native tests](ios/RunnerTests/RunnerTests.swift) check the 96-byte header, compression round trip, checksum and repeat filter. These tests run without exercising LiDAR.
 5. Check `git diff -- ios/Runner.xcodeproj/project.pbxproj` after configuring signing. Review changes before committing. Keep personal development team settings, signing certificates, provisioning profiles and recordings out of shared commits.
 
@@ -79,7 +79,7 @@ For more detail see [Flutter's iOS deployment guide](https://docs.flutter.dev/de
 
 ## 4. Day-to-day development
 
-Once signing succeeds, select the device ID printed by Flutter. Replace the sample value on the second line.
+For development with hot reload, use the commands below. A Debug installation on a physical iPhone needs an attached debugger. Before using it away from your Mac, reinstall with `flutter run --release -d "$DEVICE_ID"`. Replace the sample value on the second line.
 
 ```bash
 flutter devices
@@ -96,6 +96,8 @@ For frame rate, heat and memory checks, stop the debug session and run `flutter 
 | File | Responsibility |
 | --- | --- |
 | [lib/main.dart](lib/main.dart) | Selects the capture UI on iOS and the studio on Windows. |
+| [lib/scan_home.dart](lib/scan_home.dart) | Centered home screen and library dialog. Only New Scan mounts the camera view. |
+| [lib/recent_scans.dart](lib/recent_scans.dart) | Local Windows history and file selection. |
 | [lib/capture.dart](lib/capture.dart) | Camera platform view, controls, status polling and messages. |
 | [ios/Runner/AppDelegate.swift](ios/Runner/AppDelegate.swift) | Registers the platform view with the implicit Flutter engine. |
 | [ios/Runner/Scanner.swift](ios/Runner/Scanner.swift) | ARKit session, rendering, tracking gate, recording, overlay and sharing. |
@@ -108,7 +110,7 @@ For frame rate, heat and memory checks, stop the debug session and run `flutter 
 ### Capture behavior to preserve
 
 - The Flutter platform view type is `arhscan/camera`. Each view has a method channel named `arhscan/camera/<viewId>`. Status is polled every 350 ms. Frames stay on the native side.
-- The normal command sequence is `ready → start → recording → pause → paused → resume → recording → stop → saved`. The UI labels `stop` as **Finish**. Stopping while paused is valid. In the saved state, `share` opens the system share sheet and `new` returns to ready while retaining the file.
+- The normal command sequence is `ready → start → recording → pause → paused → resume → recording → stop → saved → close`. **Finish** closes the session and returns to the menu. Stopping while paused is valid. **Export Scan** uses `arhscan/library` methods `list` and `share` independently of the camera.
 - Starting and resuming require recent normal tracking and a depth confidence map. Limited tracking skips frames. A pause keeps the session alive. Backgrounding or interruption can finalize the recording. A zero-frame recording is discarded.
 - A serial worker processes one retained frame at a time. The preview target is up to 20 Hz. Recording accepts frames at least 0.24 s apart. The current elapsed counter sums accepted intervals with a cap, so use a separate timer for performance measurements.
 - The overlay tests a 5 cm grid in world space with medium or high confidence and depth between 0.25 and 5 m. Amber marks one recorded observation. Green means the same cell appeared in a later saved frame. A stationary phone can turn cells green. The visualization reports coverage only.
@@ -121,6 +123,7 @@ Use a bright, matte room with a door, a colored item on one side and at least on
 
 | Check | Expected observation |
 | --- | --- |
+| Launch twice from the Home Screen and choose Export Scan | No camera starts. Tapping a saved file presents the iOS share sheet. Cancel and select New Scan to open the camera. |
 | Scan an asymmetric corner for 10 seconds | The mask follows visible edges. The frame and file counters rise. Amber areas become green on a repeat pass. |
 | Pause for five seconds and move slightly | The image continues updating. Stored frame count and file size stay fixed. |
 | Resume, sweep through a doorway and return | Recording continues when tracking is normal. Inspect the first wall for double edges later. Finish after about 30–60 seconds. |
@@ -152,6 +155,7 @@ Viewer and version / pass or follow-up / first reproducible error
 
 | Symptom | Next check |
 | --- | --- |
+| Tapping the icon immediately returns to the Home Screen | Replace the Debug install with a signed Release build using the same bundle ID. If this also fails, inspect the latest Runner crash log in Xcode's Devices and Simulators window. Record the exception type and first failing stack frame. |
 | Xcode or the iPhone SDK cannot be found | Inspect `xcode-select -p` and Xcode's command line tools selection. Start full Xcode and finish platform installation. Rerun the SDK check. |
 | Missing Generated.xcconfig, Flutter framework or generated package | Run `flutter pub get` and the unsigned build from the repository root. Open the workspace. Do not copy generated Windows build directories to the Mac. |
 | Unsigned build succeeds but installation fails | Check team, bundle ID, device support, trust and Developer Mode. Resolve the specific signing message in Xcode. |

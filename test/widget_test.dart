@@ -1,7 +1,6 @@
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:arhscan/cloud.dart';
-import 'package:arhscan/capture.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -67,8 +66,5 @@ void main() {
       await tester.pumpAndSettle();
     }
     expect(tester.takeException(), isNull);
-  });
-  test('Capture surface is constructible', () {
-    expect(const Capture(), isA<StatefulWidget>());
   });
 }

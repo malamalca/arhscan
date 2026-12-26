@@ -12,7 +12,13 @@ cd arhscan
 bash prepare-mac.sh
 ```
 
-For an existing clone, follow the bundle update steps in the Mac development guide. Rebuild and install on the phone for compressed capture. Update Windows before transferring new recordings. Existing v1 recordings remain readable.
+For an existing clone, follow the bundle update steps in the Mac development guide. Install over the previous app with the same signing team and bundle identifier to keep local recordings. Xcode's shared Runner scheme uses Release for Run. A Debug installation requires Flutter or Xcode attached on a physical iPhone. Use `flutter run --release` to replace it for standalone use.
+
+## On the iPhone
+
+The centered home menu opens with the camera off. **New Scan** opens the camera and requests permission when needed. Choose a capture size and tap **Start scan** to record. The close button leaves preview without recording. **Finish** saves the recording, closes the camera and returns to the menu. Sending the app to the background ends the current segment.
+
+**Export Scan** lists saved recordings, newest first. Tap a file to share the original `.arhscan` file without using the camera. E57 and PLY export remain in the Windows viewer.
 
 ## Capture size
 
@@ -25,7 +31,7 @@ For an existing clone, follow the bundle update steps in the Mac development gui
 On the original PC, double-click **Start Arhscan.cmd** in the project folder. Keep the executable in its build folder so it can find the Python processor. The app builds a synthetic room at startup. The default 20 mm settings should show 24 frames, 107,970 points and bounds of about 4.00 × 3.70 × 2.90 m.
 
 1. Drag to orbit, right-drag to pan and scroll to zoom. The toolbar also offers top view, height coloring and fit.
-2. Select **Open scan** to load an iPhone `.arhscan` file. Changing voxel size, confidence or maximum depth reprocesses the original frames.
+2. Select **Open scan** to load an iPhone `.arhscan` file. **Recent files** remembers the last ten successfully opened recordings, newest first. Paths are saved in `%LOCALAPPDATA%\Arhscan\recent-scans.json`. **Clear history** leaves the recordings intact. Changing voxel size, confidence or maximum depth reprocesses the original frames.
 3. **Point color → Balanced** estimates exposure and tint offsets from overlapping surfaces and blends repeated observations in each voxel. The correction takes a second pass over the recording. **Original** keeps the RGB from the selected sample. Switch between them without losing your viewing angle. Both modes use the same positions and leave the recording unchanged.
 4. Use **Export E57** or **Export binary PLY**. The preview draws up to 80,000 points with 8 bits per RGB channel. Both formats export the full filtered cloud with the selected point colors. Height coloring affects only the preview. If loading fails, the previous cloud stays selected. Check the displayed name before exporting.
 5. Open the E57 in Archicad or CloudCompare. Check a known length, the vertical axis and the color orientation. Local origin is the AR session's initial camera position. Set project elevation and building orientation separately.
@@ -37,7 +43,7 @@ On a new Windows machine, install 64-bit Python 3.11 with the py launcher, Flutt
 - Start with a matte, well-lit corner, two adjoining rooms and a tape or laser measurement. Place a distinct colored object on the left to check orientation. Leave at least 1 GB of available storage.
 - Wait for tracking. Tap **Start scan**. Sweep slowly, approximately 1–3 m from the wall. Amber marks 5 cm cells observed in one saved frame. Green means a repeat observation, even if the phone was stationary. Neither color certifies accuracy. Unpainted patches have no matching usable current depth.
 - **Pause** stops writing while tracking continues. Stay in the same area and resume. Move through a doorway, include the adjoining wall and return to the start. Try 30–60 seconds for the first recording.
-- Tap **Finish**, then **Share**. Alternatively use Files → On My iPhone → Arhscan. Copy the completed file to Windows using a shared folder or USB file sharing. The app never uploads a scan itself. **New scan** keeps the previous file.
+- Tap **Finish**, then **Export Scan** and choose the recording. Alternatively use Files → On My iPhone → Arhscan. Copy the completed file to Windows using a shared folder or USB file sharing. The app never uploads a scan itself. **New Scan** keeps the previous file.
 - Process at 20 mm and 4 m. Compare a known wall length and doorway width to external measurements. Check the return wall for doubling. Save the original recording for future corrections. Do not rely on unvalidated scans for construction dimensions.
 
 ## Scope and limits

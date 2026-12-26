@@ -28,6 +28,7 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
     private var processing = false
     private var lastPreview = -1.0
     private var running = false
+    private var closed = false
     private var tracking = false
     private var hint = "Waiting for camera permission…"
     private var lastGood = -1.0
@@ -46,7 +47,8 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
         }
         session.delegate = self
         channel.setMethodCallHandler { [weak self] call, reply in
-            self?.command(call.method, reply)
+            guard let self = self else { reply(nil); return }
+            self.command(call.method, reply)
         }
         NotificationCenter.default.addObserver(self, selector: #selector(background(_:)),
             name: UIApplication.didEnterBackgroundNotification, object: nil)
@@ -65,6 +67,7 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
     }
 
     private func begin() {
+        guard !closed, !running else { return }
         let config = ARWorldTrackingConfiguration()
         config.frameSemantics.insert(.sceneDepth)
         config.worldAlignment = .gravity
@@ -75,7 +78,18 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
     }
 
     @objc private func background(_ notification: Notification) {
+        endSession()
         interrupt("Scan closed when the app went into the background.")
+    }
+    private func endSession() {
+        guard !closed else { return }
+        closed = true
+        tracking = false
+        running = false
+        session.delegate = nil
+        session.pause()
+        photo.image = nil
+        tint.image = nil
     }
     private func interrupt(_ message: String) {
         tracking = false
@@ -84,10 +98,12 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
             if capture.active { capture.finish(message) }
         }
     }
-    func sessionWasInterrupted(_ session: ARSession) { interrupt("Capture interrupted. Start a new scan.") }
-    func sessionInterruptionEnded(_ session: ARSession) { begin() }
+    func sessionWasInterrupted(_ session: ARSession) {
+        endSession()
+        interrupt("Capture interrupted. Close the camera and start a new scan.")
+    }
     func session(_ session: ARSession, didFailWithError error: Error) {
-        running = false
+        endSession()
         interrupt(error.localizedDescription)
     }
     func view() -> UIView { root }
@@ -99,11 +115,11 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
     }
 
     private func command(_ action: String, _ reply: @escaping FlutterResult) {
-        let ok = tracking && CACurrentMediaTime() - lastGood < 1.0
+        if action == "close" { endSession() }
+        let ok = !closed && tracking && CACurrentMediaTime() - lastGood < 1.0
         let guidance = tracking && !ok ? "Waiting for depth…" : hint
-        worker.async { [weak self] in
-            guard let self = self else { return }
-            let r = self.capture
+        worker.async { [capture] in
+            let r = capture
             switch action {
             case "start" where ok && r.mode == "ready": r.start(compact: true)
             case "startLossless" where ok && r.mode == "ready": r.start(compact: false)
@@ -112,32 +128,16 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
                 r.mode = "recording"
                 r.lastKey = -1
             case "stop" where r.active: r.finish(nil)
-            case "new" where r.mode == "saved": r.reset()
+            case "close" where r.active: r.finish(nil)
             default: break
             }
-            let file = r.mode == "saved" ? r.file : nil
             let status = r.status(ok, guidance)
-            DispatchQueue.main.async {
-                if action == "new" {
-                    self.tint.image = nil
-                    if !self.running { self.begin() }
-                }
-                if action == "share", let url = file,
-                   var presenter = self.root.window?.rootViewController {
-                    while let top = presenter.presentedViewController { presenter = top }
-                    let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-                    share.popoverPresentationController?.sourceView = self.root
-                    share.popoverPresentationController?.sourceRect = CGRect(
-                        x: self.root.bounds.midX, y: self.root.bounds.maxY-80, width: 1, height: 1)
-                    presenter.present(share, animated: true)
-                }
-                reply(status)
-            }
+            DispatchQueue.main.async { reply(status) }
         }
     }
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
-        guard !processing, frame.timestamp - lastPreview >= 1.0/20 else { return }
+        guard !closed, running, !processing, frame.timestamp - lastPreview >= 1.0/20 else { return }
         lastPreview = frame.timestamp
         switch frame.camera.trackingState {
         case .normal:
@@ -162,6 +162,7 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
                 let image = self.context.createCGImage(preview, from: preview.extent)
                 let mask = usable ? self.capture.consume(frame) : nil
                 DispatchQueue.main.async {
+                    guard !self.closed else { return }
                     if let image = image { self.photo.image = UIImage(cgImage: image, scale: 1, orientation: .right) }
                     self.tint.image = mask.map { UIImage(cgImage: $0, scale: 1, orientation: .right) }
                     self.processing = false
