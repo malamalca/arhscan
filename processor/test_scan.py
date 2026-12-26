@@ -1,5 +1,7 @@
 import tempfile
 import unittest
+import struct
+import zlib
 from pathlib import Path
 import numpy as np
 import pye57
@@ -7,6 +9,40 @@ import scan
 
 
 class Pipeline(unittest.TestCase):
+    def test_glass_filters_both_sides_before_reconstruction(self):
+        table = struct.pack("<I6f", 1, -.6, -1, .6, -1, -.4, .4) + bytes(127*24)
+        image = np.zeros((3, 5), scan.PIXEL)
+        image['depth'] = 2
+        image['depth'][1, 1:3] = [.5, 1.02]
+        image['confidence'] = 2
+        image['rgb'] = [20, 120, 55]
+        pixels = image.tobytes()
+        with self.file.open("wb") as out:
+            out.write(scan.GLASS + struct.pack("<I", zlib.adler32(table)) + table)
+            for i in range(2):
+                pose = np.eye(4)
+                if i:
+                    pose[0, 0] = pose[2, 2] = -1
+                    pose[2, 3] = -2
+                out.write(scan.HEADER.pack(5, 3, i, 2, 2, 2, 1, *pose.T.flat))
+                payload = zlib.compress(pixels, wbits=-15) if i else pixels
+                out.write(scan.BLOCK.pack(len(payload), zlib.adler32(pixels)) + payload)
+        decoded = list(scan.frames(self.file))
+        self.assertEqual(len(decoded), 2)
+        expected = image.copy()
+        expected[1, 3] = np.zeros((), scan.PIXEL)
+        for frame, _, _ in decoded:
+            np.testing.assert_array_equal(frame, expected)
+        info = scan.process(self.file, self.root)
+        self.assertEqual(info['points'], 28)
+        original = self.file.read_bytes()
+        self.file.write_bytes(original[:18] + bytes([original[18] ^ 1]) + original[19:])
+        with self.assertRaisesRegex(ValueError, "glass boundaries"):
+            list(scan.frames(self.file))
+        self.file.write_bytes(original[:20])
+        with self.assertRaisesRegex(ValueError, "Incomplete glass"):
+            list(scan.frames(self.file))
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

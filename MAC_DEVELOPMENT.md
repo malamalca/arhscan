@@ -105,6 +105,7 @@ For frame rate, heat and memory checks, stop the debug session and run `flutter 
 | [lib/capture.dart](lib/capture.dart) | Camera platform view, controls, status polling and messages. |
 | [ios/Runner/AppDelegate.swift](ios/Runner/AppDelegate.swift) | Registers the platform view and handles the saved scan library, sharing and deletion. |
 | [ios/Runner/Scanner.swift](ios/Runner/Scanner.swift) | ARKit session, rendering, tracking gate, recording and overlay. |
+| [ios/Runner/Glass.swift](ios/Runner/Glass.swift) | Window classification, manual frame corners and ray intersections. See the [v3 format](README.md#arhscan3-format) for glass-enabled files. |
 | [MarkerDetector.c](ios/Runner/MarkerDetector.c) and [LiveMarkers.swift](ios/Runner/LiveMarkers.swift) | Detect 4×4 ArUco codes, check depth and repeated observations, retain the marker region and draw the camera outline. |
 | [lib/scan_minimap.dart](lib/scan_minimap.dart) | Projects sampled surfaces, camera heading and recorded path in 3D or top view. |
 | [lib/capture_resources.dart](lib/capture_resources.dart) | Estimates time to each recording limit and displays battery, disk space and thermal warnings. |
@@ -154,6 +155,8 @@ Use a bright, matte room with a door, a colored item on one side and at least on
 | Pause for five seconds and move slightly | The image continues updating. Frame count, file size and multi-angle percentage stay fixed. Resume should not report drift from the pause. |
 | Resume, sweep through a doorway and return | Recording continues when tracking is normal. Inspect the first wall for double edges later. Finish after about 30–60 seconds. |
 | Finish, share and start a new scan | The finished file remains in **Files → On My iPhone → LidarScan**. A new recording has a separate filename. |
+| Enable [Stop at glass](README.md#stop-at-glass) and scan a framed window with a chair in front and a visible target behind it within 5 m | Check Auto count and purple coverage. The chair should keep its usual color. Move sideways and inspect the frame edges and adjacent open space. Repeat with Auto off, pause, mark opposite solid corners, undo and mark again. |
+| Finish with the manual pane enabled after recording the target through glass earlier | Confirm the target is absent in the saved preview, phone LAS/E57 and Windows cloud. Confirm the chair and points beside the window remain. Repeat in both capture modes. Check that a direct observation from the other side survives. |
 | Transfer the completed file to Windows | **Open scan** loads the recording. Check the displayed filename, frame count and bounds. No partial-frame warning is expected for a normal stop. |
 | Export E57 and reopen independently | Check Z up, meter scale, color alignment, left/right placement, and a known dimension in CloudCompare or Archicad. Measure the error and retain the original file. |
 

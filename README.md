@@ -55,6 +55,18 @@ During recording, follow the prompt above **Pause** and **Finish**. Slow down if
 
 The percentage above the camera view counts green cells among all observed cells in this recording. It cannot tell how much of the room remains unseen. A clear area may have usable depth that has not yet been recorded. Pausing freezes the coverage history. These indicators guide capture and do not certify measurement accuracy.
 
+## Stop at glass
+
+Turn on **Stop at glass** before starting a Compact or Lossless scan. The default is off. During recording or pause, **Auto** shows the number of upright windows identified by [ARKit](https://developer.apple.com/documentation/arkit/arplaneanchor/classification-swift.enum). Look at the whole frame from several angles. Purple shows the area covered by a pane. A nearer object keeps its normal coverage color. Automatic detection can be late, change as you move or miss clear glass entirely.
+
+1. To add a window, mirror or glass partition, aim the crosshair at a **solid corner of the frame**. Check the displayed depth and tap **Mark glass**. If depth is unavailable, move closer or aim slightly farther onto the frame.
+2. Aim at the diagonally opposite frame corner and tap **Set opposite**. The two points define an upright rectangle. Both width and height must be at least 10 cm. Check the purple overlay from another position.
+3. Use **×** to cancel a first corner or **Undo** to remove the last manual pane. Tap **Auto** to ignore all automatic windows and use only your marks. Tap **Auto off** to restore automatic detection. Finish saves all completed manual panes and the currently enabled automatic panes, up to 128 total.
+
+Each observation is tested from its own camera position. A point more than 3 cm beyond a pane in camera depth is omitted only if the sight line crosses that rectangle. You can scan the other side directly. This does not create an artificial glass surface. Check the saved scan for leaks, particularly on frameless, sloping or reflective surfaces. Coverage counts and marker summaries reflect what was seen during capture.
+
+The final boundaries apply to **all frames**, including earlier views, in the phone preview, Windows processing, alignment and point-cloud exports. **The original .arhscan still contains the saved depth and color samples behind glass.** Share a checked E57, LAS or PLY for the filtered cloud. Glass-enabled recordings require the updated readers. With the switch off, the recorder still writes v2.
+
 ## Live 3D minimap
 
 The map appears after the first recorded frame. Tap it to switch between **3D** and **Top**. The white ring marks where recording started, the amber line traces your recorded path and the mint arrow shows the phone position and horizontal viewing direction. A dot replaces the arrow when you aim straight up or down. Blue points represent sampled surfaces, with lighter shades for higher points. The map fits the scan automatically and uses the local AR session axes.
@@ -146,6 +158,10 @@ flutter test
 .\.venv\Scripts\python.exe processor\scan.py process demo.arhscan --folder scratch --mm 20 --range 4 --confidence 1
 .\.venv\Scripts\python.exe processor\scan.py export demo.e57 --folder scratch
 ```
+
+### ARHSCAN3 format
+
+Glass-enabled recordings begin with `ARHSCAN3`, followed by little-endian UInt32 Adler-32 and UInt32 pane count, then 128 slots of six Float32 values each. The checksum covers the count and all slots including zero padding. Each used slot stores the two horizontal endpoints (X₁, Z₁, X₂, Z₂) and minimum and maximum Y in ARKit world meters. The first v2-style frame starts at byte offset 3088. The recorder refreshes the boundaries every 20 keyframes and at finish. Readers reject damaged tables and apply the final boundaries in the original camera poses before alignment.
 
 ### ARHSCAN2 format
 

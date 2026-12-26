@@ -29,6 +29,7 @@ class _CaptureState extends State<Capture> with WidgetsBindingObserver {
   String? failure;
   bool waiting = false, polling = false;
   bool compact = true;
+  bool stopAtGlass = false;
   bool closing = false;
   @override
   void initState() {
@@ -97,7 +98,11 @@ class _CaptureState extends State<Capture> with WidgetsBindingObserver {
       });
     }
     try {
-      final result = await bridge!.invokeMapMethod<String, dynamic>(name);
+      final start = name == 'start' || name == 'startLossless';
+      final result = await bridge!.invokeMapMethod<String, dynamic>(
+        name,
+        start && stopAtGlass ? true : null,
+      );
       if (mounted && !closing && result != null) {
         if (result['mode'] == 'saved') {
           await close(result);
@@ -142,6 +147,8 @@ class _CaptureState extends State<Capture> with WidgetsBindingObserver {
     final cells = state['cells'] as int? ?? 0;
     final multiAngle = state['multiAngle'] as int?;
     final markers = _markerCounts(state);
+    final glass = (live || paused) && state.containsKey('glassAuto');
+    final pending = state['glassPending'] == true;
     final seconds = state['seconds'] ?? 0;
     final time =
         '${(seconds ~/ 60).toString().padLeft(2, "0")}:${(seconds % 60).toString().padLeft(2, "0")}';
@@ -290,15 +297,17 @@ class _CaptureState extends State<Capture> with WidgetsBindingObserver {
                           ),
                         ],
                         const SizedBox(height: 10),
-                        const Wrap(
+                        Wrap(
                           alignment: WrapAlignment.center,
                           spacing: 10,
                           runSpacing: 6,
                           children: [
-                            _LegendDot(Color(0xffff6678), 'Gap'),
-                            _LegendDot(Colors.amber, 'First pass'),
-                            _LegendDot(Color(0xff60a5ff), 'Repeat'),
-                            _LegendDot(mint, 'Multi-angle'),
+                            const _LegendDot(Color(0xffff6678), 'Gap'),
+                            const _LegendDot(Colors.amber, 'First pass'),
+                            const _LegendDot(Color(0xff60a5ff), 'Repeat'),
+                            const _LegendDot(mint, 'Multi-angle'),
+                            if (glass)
+                              const _LegendDot(Color(0xffca8aff), 'Glass'),
                           ],
                         ),
                         const SizedBox(height: 12),
@@ -307,6 +316,23 @@ class _CaptureState extends State<Capture> with WidgetsBindingObserver {
                             '0.25–5 m · Move sideways for a second angle.',
                             textAlign: TextAlign.center,
                             style: TextStyle(fontSize: 12, color: muted),
+                          ),
+                          Material(
+                            type: MaterialType.transparency,
+                            child: SwitchListTile(
+                              title: const Text('Stop at glass'),
+                              subtitle: const Text(
+                                'Detect windows or mark frame corners',
+                                style: TextStyle(fontSize: 12, color: muted),
+                              ),
+                              contentPadding: EdgeInsets.zero,
+                              dense: true,
+                              value: stopAtGlass,
+                              onChanged: waiting
+                                  ? null
+                                  : (value) =>
+                                        setState(() => stopAtGlass = value),
+                            ),
                           ),
                           const SizedBox(height: 10),
                           SegmentedButton<bool>(
@@ -337,6 +363,14 @@ class _CaptureState extends State<Capture> with WidgetsBindingObserver {
                           ),
                           const SizedBox(height: 10),
                         ],
+                        if (glass)
+                          _GlassControls(
+                            state: state,
+                            waiting: waiting,
+                            tracking: ok,
+                            pending: pending,
+                            call: call,
+                          ),
                         if (live || paused)
                           Row(
                             children: [
@@ -385,6 +419,81 @@ class _CaptureState extends State<Capture> with WidgetsBindingObserver {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _GlassControls extends StatelessWidget {
+  const _GlassControls({
+    required this.state,
+    required this.waiting,
+    required this.tracking,
+    required this.pending,
+    required this.call,
+  });
+
+  final Map state;
+  final bool waiting, tracking, pending;
+  final ValueChanged<String> call;
+
+  @override
+  Widget build(BuildContext context) {
+    final auto = state['glassAuto'] == true;
+    final supported = state['glassSupported'] == true;
+    final manual = state['glassManual'] as int? ?? 0;
+    final depth = state['glassDepth'] as num?;
+    final distance = depth == null
+        ? 'No depth'
+        : '${depth.toStringAsFixed(2)} m';
+    final instruction = pending
+        ? 'Aim at the diagonally opposite frame corner'
+        : 'Aim at a solid frame corner';
+    return Column(
+      children: [
+        Text(
+          state['glassMessage'] as String? ?? '$instruction · $distance',
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontSize: 12, color: Color(0xffe0baff)),
+        ),
+        Row(
+          children: [
+            TextButton(
+              onPressed: waiting || !supported ? null : () => call('glassAuto'),
+              child: Text(
+                !supported
+                    ? 'Manual only'
+                    : auto
+                    ? 'Auto ${state["glassWindows"]}'
+                    : 'Auto off',
+              ),
+            ),
+            Expanded(
+              child: TextButton(
+                onPressed: waiting || !tracking || depth == null
+                    ? null
+                    : () => call('glassMark'),
+                child: Text(
+                  pending
+                      ? 'Set opposite'
+                      : manual == 0
+                      ? 'Mark glass'
+                      : 'Mark glass ($manual)',
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ),
+            IconButton(
+              tooltip: pending
+                  ? 'Cancel first corner'
+                  : 'Undo last pane ($manual marked)',
+              onPressed: waiting || (!pending && manual == 0)
+                  ? null
+                  : () => call('glassUndo'),
+              icon: Icon(pending ? Icons.close : Icons.undo),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

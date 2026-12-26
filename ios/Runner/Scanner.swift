@@ -123,7 +123,7 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
         session.delegate = self
         channel.setMethodCallHandler { [weak self] call, reply in
             guard let self = self else { reply(nil); return }
-            self.command(call.method, reply)
+            self.command(call.method, glass: call.arguments as? Bool == true, reply)
         }
         NotificationCenter.default.addObserver(self, selector: #selector(background(_:)),
             name: UIApplication.didEnterBackgroundNotification, object: nil)
@@ -210,10 +210,19 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
         worker.async { [capture] in if capture.active { capture.finish(nil) } }
     }
 
-    private func command(_ action: String, _ reply: @escaping FlutterResult) {
+    private func command(_ action: String, glass: Bool, _ reply: @escaping FlutterResult) {
         if action == "close" { endSession() }
         let ok = !closed && tracking && CACurrentMediaTime() - lastGood < 1.0
         let guidance = tracking && !ok ? "Waiting for depth…" : hint
+        if ok, action == "start" || action == "startLossless",
+           let config = session.configuration as? ARWorldTrackingConfiguration {
+            let detection: ARWorldTrackingConfiguration.PlaneDetection =
+                glass && ARPlaneAnchor.isClassificationSupported ? [.vertical] : []
+            if config.planeDetection != detection {
+                config.planeDetection = detection
+                session.run(config)
+            }
+        }
         let battery = UIDevice.current.batteryLevel
         let state = UIDevice.current.batteryState
         let charging = state == .charging || state == .full
@@ -235,8 +244,12 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
         worker.async { [capture] in
             let r = capture
             switch action {
-            case "start" where ok && r.mode == "ready": r.start(compact: true)
-            case "startLossless" where ok && r.mode == "ready": r.start(compact: false)
+            case "start" where ok && r.mode == "ready": r.start(compact: true, glass: glass)
+            case "startLossless" where ok && r.mode == "ready": r.start(compact: false, glass: glass)
+            case "glassMark" where ok && r.active && r.glass.enabled: r.glass.mark(now: now)
+            case "glassUndo" where r.active && r.glass.enabled: r.glass.undo()
+            case "glassAuto" where r.active && r.glass.enabled && ARPlaneAnchor.isClassificationSupported:
+                r.glass.automatic.toggle()
             case "pause" where r.mode == "recording": r.mode = "paused"
             case "resume" where ok && r.mode == "paused":
                 r.resume()
@@ -315,6 +328,24 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
 enum ScanFormat {
     static let magic = Data("ARHSCAN2".utf8)
 
+    // Reserve fixed space before the first block so a late detection or undo
+    // can affect every keyframe without rewriting the recording.
+    static func glassHeader(_ panes: [GlassPane]) -> Data {
+        precondition(panes.count <= GlassFilter.limit)
+        var table = Data()
+        table.add(UInt32(panes.count))
+        for pane in panes {
+            for value in [pane.a.x, pane.a.y, pane.b.x, pane.b.y, pane.bottom, pane.top] {
+                table.add(value)
+            }
+        }
+        table.append(Data(count: (GlassFilter.limit - panes.count) * 24))
+        var header = Data("ARHSCAN3".utf8)
+        header.add(adler32(table))
+        header.append(table)
+        return header
+    }
+
     // One raw DEFLATE block per frame. An equal-length payload is uncompressed.
     // A canceled write can only truncate the last block.
     static func block(_ pixels: Data) -> Data {
@@ -380,6 +411,7 @@ struct RepeatFilter {
         var frame: Int
         var repeats: Int
         var best: UInt8
+        let behindGlass: Bool
     }
     private var seen: [Cell: Observation] = [:]
     private var frame = 0
@@ -390,9 +422,12 @@ struct RepeatFilter {
         }
         frame = index
     }
-    mutating func keep(_ world: SIMD4<Float>, _ quality: UInt8, _ u: Int, _ v: Int) -> Bool {
+    mutating func keep(_ world: SIMD4<Float>, _ quality: UInt8, _ u: Int, _ v: Int,
+                       behindGlass: Bool = false) -> Bool {
         let key = Cell(world, scale: 100)
-        if var previous = seen[key] {
+        // A ray through glass must never exhaust the repeat budget for a
+        // subsequent clear view of that cell from the other side.
+        if var previous = seen[key], previous.behindGlass == behindGlass {
             let another = previous.frame != frame && previous.repeats < 2
             guard another || quality > previous.best else {
                 return u % 4 == 0 && v % 4 == 0
@@ -402,7 +437,7 @@ struct RepeatFilter {
             previous.best = max(previous.best, quality)
             seen[key] = previous
         } else {
-            seen[key] = Observation(frame: frame, repeats: 1, best: quality)
+            seen[key] = Observation(frame: frame, repeats: 1, best: quality, behindGlass: behindGlass)
         }
         return true
     }
@@ -414,17 +449,20 @@ struct ScanMinimap {
     static let pointLimit = 4096
     static let pathLimit = 1024
     private(set) var points: [SIMD4<Float>] = []
+    private var sources: [(origin: SIMD4<Float>, depth: Float)] = []
     private(set) var path: [SIMD4<Float>] = []
     private var spacing = 1
     private var camera: [SIMD4<Float>] = []
 
-    mutating func add(_ point: SIMD4<Float>, index: Int) {
+    mutating func add(_ point: SIMD4<Float>, index: Int, origin: SIMD4<Float> = .zero, depth: Float = 0) {
         guard index % spacing == 0 else { return }
         if points.count == Self.pointLimit {
+            sources = stride(from: 0, to: sources.count, by: 2).map { sources[$0] }
             points = stride(from: 0, to: points.count, by: 2).map { points[$0] }
             spacing *= 2
         }
         points.append(point)
+        sources.append((origin, depth))
     }
 
     mutating func locate(_ pose: simd_float4x4) {
@@ -452,12 +490,19 @@ struct ScanMinimap {
         path.append(vertex)
     }
 
-    var snapshot: [String: FlutterStandardTypedData]? {
+    var snapshot: [String: FlutterStandardTypedData]? { snapshot(excluding: []) }
+
+    func snapshot(excluding panes: [GlassPane]) -> [String: FlutterStandardTypedData]? {
         guard !path.isEmpty else { return nil }
         func pack(_ vertices: [SIMD4<Float>]) -> FlutterStandardTypedData {
             vertices.withUnsafeBytes { FlutterStandardTypedData(float32: Data($0)) }
         }
-        return ["points": pack(points), "path": pack(path), "camera": pack(camera)]
+        let visible = panes.isEmpty ? points : points.indices.compactMap { i -> SIMD4<Float>? in
+            let source = sources[i]
+            return panes.contains { $0.blocks(from: source.origin, point: points[i], depth: source.depth) }
+                ? nil : points[i]
+        }
+        return ["points": pack(visible), "path": pack(path), "camera": pack(camera)]
     }
 }
 
@@ -484,12 +529,12 @@ struct ScanCoverage {
         overlapping = 0
     }
 
-    mutating func sample(_ world: SIMD4<Float>, quality: UInt8, write: Bool) -> Level {
+    mutating func sample(_ world: SIMD4<Float>, quality: UInt8, write: Bool, depth: Float = 0) -> Level {
         let key = Cell(world)
         let frame = cameras.count - 1
         guard var seen = cells[key] else {
             guard write, cells.count < Self.limit else { return .unseen }
-            minimap.add(world, index: cells.count)
+            minimap.add(world, index: cells.count, origin: cameras[frame], depth: depth)
             cells[key] = Observation(anchor: frame, high: quality == 2)
             return .first
         }
@@ -608,6 +653,8 @@ private final class Recording {
     private(set) var markers = MarkerHistory()
     private var compact = true
     private var filter = RepeatFilter()
+    private var lastPaneCount = 0
+    var glass = GlassFilter()
 
     // Read volume metadata off the UI thread, not once per camera frame.
     // Between checks account only for data written since that reading.
@@ -637,7 +684,19 @@ private final class Recording {
             values["fileBytesLeft"] = max(0, Self.byteLimit - bytes)
             values["cellsLeft"] = max(0, ScanCoverage.limit - coverage.count)
         }
-        if active, let snapshot = coverage.minimap.snapshot { values["minimap"] = snapshot }
+        if active, let snapshot = coverage.minimap.snapshot(excluding: glass.panes) { values["minimap"] = snapshot }
+        if active && glass.enabled {
+            values["glassAuto"] = glass.automatic
+            values["glassSupported"] = ARPlaneAnchor.isClassificationSupported
+            values["glassWindows"] = glass.panes.count - glass.manual.count
+            values["glassManual"] = glass.manual.count
+            values["glassPending"] = glass.first != nil
+            if ok, let distance = glass.distance { values["glassDepth"] = Double(distance) }
+            if let message = glass.message { values["glassMessage"] = message }
+            if glass.automatic && glass.windows.count + glass.manual.count > GlassFilter.limit {
+                values["glassMessage"] = "Glass limit reached. Some windows are unfiltered."
+            }
+        }
         if !markers.counts.isEmpty {
             values["markers"] = markers.counts.keys.sorted().map {
                 ["id": $0, "count": markers.counts[$0] ?? 0]
@@ -657,6 +716,7 @@ private final class Recording {
         mode = "ready"
         problem = nil
         filter = RepeatFilter()
+        lastPaneCount = 0
         coverage = ScanCoverage()
         quality = ScanQuality()
         markers = MarkerHistory()
@@ -670,12 +730,16 @@ private final class Recording {
         quality = ScanQuality()
     }
     func trackingLost(relocalizing: Bool) {
+        glass.clearTarget()
         markers.clearView()
         if mode == "recording" { quality.trackingLost(relocalizing: relocalizing) }
     }
-    func start(compact: Bool) {
+    func start(compact: Bool, glass: Bool) {
         reset()
         self.compact = compact
+        self.glass = GlassFilter()
+        self.glass.enabled = glass
+        self.glass.automatic = glass && ARPlaneAnchor.isClassificationSupported
         if let free = availableBytes(), free < 2 * DeviceStorage.reserve {
             problem = "Not enough free storage. Free up space before recording."
             return
@@ -688,19 +752,30 @@ private final class Recording {
             date.dateFormat = "yyyyMMdd-HHmmss"
             let name = "Scan-\(date.string(from: Date()))-\(UUID().uuidString.prefix(6)).arhscan"
             let url = docs.appendingPathComponent(name)
-            try ScanFormat.magic.write(to: url, options: .withoutOverwriting)
+            let header = glass ? ScanFormat.glassHeader([]) : ScanFormat.magic
+            try header.write(to: url, options: .withoutOverwriting)
             file = url
             let handle = try FileHandle(forWritingTo: url)
             stream = handle
             try handle.seekToEnd()
-            bytes = 8
+            bytes = header.count
             mode = "recording"
         } catch { finish(error.localizedDescription) }
     }
+    private func checkpoint() throws {
+        guard let stream = stream else { return }
+        if glass.enabled {
+            try stream.seek(toOffset: 8)
+            try stream.write(contentsOf: ScanFormat.glassHeader(glass.panes).dropFirst(8))
+            try stream.seekToEnd()
+        }
+        try stream.synchronize()
+    }
+
     func finish(_ message: String?) {
         problem = message
         do {
-            try stream?.synchronize()
+            try checkpoint()
             try stream?.close()
         } catch { problem = error.localizedDescription }
         stream = nil
@@ -741,19 +816,37 @@ private final class Recording {
               let uvp = CVPixelBufferGetBaseAddressOfPlane(camera,1) else { return nil }
         let ds = CVPixelBufferGetBytesPerRow(map), qs = CVPixelBufferGetBytesPerRow(confidence)
         let ys = CVPixelBufferGetBytesPerRowOfPlane(camera,0), us = CVPixelBufferGetBytesPerRowOfPlane(camera,1)
-        let hits = write ? LiveMarker.detect(
+        if glass.enabled {
+            glass.updateWindows(frame.anchors)
+            glass.aim(depth: dp, stride: ds, confidence: qp, confidenceStride: qs,
+                      width: w, height: h, lens: lens, pose: pose, time: t)
+        }
+        let allPanes = glass.panes
+        let panes = allPanes.filter { $0.inView(pose, lens: lens, width: w, height: h) }
+        var hits = write ? LiveMarker.detect(
             luma: yp, imageWidth: iw, imageHeight: ih, stride: ys,
             width: w, height: h, depth: dp, depthStride: ds,
             confidence: qp, confidenceStride: qs,
             intrinsics: lens, pose: pose) : []
         let markerPixels = compact ? LiveMarker.keepMask(hits, width: w, height: h) : []
+        if !panes.isEmpty {
+            hits.removeAll { hit in
+                guard let center = hit.center else { return false }
+                let z = simd_dot(pose.columns.3 - center, pose.columns.2)
+                return panes.contains { $0.blocks(from: pose.columns.3, point: center, depth: z) }
+            }
+        }
         // The overlay uses every second pixel. Between keyframes skip the others.
         let step = write ? 1 : 2, mw = (w+1)/2, mh = (h+1)/2
         var mask = Data(count: mw*mh*4)
         var pixels = Data(count: write ? w*h*8 : 0)
-        if write && compact { filter.begin(count) }
+        if write && compact {
+            if allPanes.count != lastPaneCount { filter = RepeatFilter() }
+            lastPaneCount = allPanes.count
+            filter.begin(count)
+        }
         if write { coverage.begin(pose.columns.3) }
-        var valid = 0
+        var valid = 0, masked = 0
         mask.withUnsafeMutableBytes { (out: UnsafeMutableRawBufferPointer) in
             pixels.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in
                 for v in stride(from: 0, to: h, by: step) {
@@ -768,14 +861,26 @@ private final class Recording {
                         // Stipple gaps instead of flooding the camera view with red.
                         // Lossless still writes the original invalid samples below.
                         let shown = (u | v) & 1 == 0, j = ((v/2)*mw + u/2)*4
-                        if shown && !usable && (u/2 + v/2) % 4 == 0 {
+                        var stop = Float.infinity
+                        if !panes.isEmpty {
+                            let ray = pose * SIMD4<Float>((Float(u)-cx)/fx, (cy-Float(v))/fy, -1, 0)
+                            for pane in panes {
+                                stop = min(stop, pane.intersection(from: pose.columns.3, ray: ray))
+                            }
+                        }
+                        let purple = stop <= 5 && (!usable || d >= stop - 0.03)
+                        let behind = d > stop + 0.03
+                        if stop <= 5 && (behind || !usable) { masked += 1 }
+                        if shown && purple {
+                            out[j] = 90; out[j+1] = 34; out[j+2] = 126; out[j+3] = 128
+                        } else if shown && !usable && (u/2 + v/2) % 4 == 0 {
                             out[j] = 100; out[j+1] = 30; out[j+2] = 40; out[j+3] = 106
                         }
                         let keepMarker = !markerPixels.isEmpty && markerPixels[i]
                         if !usable && (!write || (compact && !keepMarker)) { continue }
                         let local = SIMD4<Float>((Float(u)-cx)*d/fx, (cy-Float(v))*d/fy, -d, 1)
                         let world = pose * local
-                        if write && (!compact || keepMarker || filter.keep(world, q, u, v)) {
+                        if write && (!compact || keepMarker || filter.keep(world, q, u, v, behindGlass: behind)) {
                             let ix = (2*u+1)*iw/(2*w)
                             let yy = Int(luma[ix]), cb = Int(chroma[ix & ~1])-128
                             let cr = Int(chroma[(ix & ~1)+1])-128
@@ -786,10 +891,12 @@ private final class Recording {
                             raw[p+6] = UInt8(clamping: yy - ((88*cb + 183*cr)>>8))
                             raw[p+7] = UInt8(clamping: yy + ((454*cb)>>8))
                         }
-                        guard usable else { continue }
+                        // Keep the original samples in the file for undo. Final pane
+                        // boundaries apply to every observation in both readers.
+                        guard usable && !behind else { continue }
                         valid += 1
-                        let level = coverage.sample(world, quality: q, write: write)
-                        guard shown else { continue }
+                        let level = coverage.sample(world, quality: q, write: write, depth: d)
+                        guard shown && !purple else { continue }
                         switch level {
                         case .unseen: break
                         case .multiAngle:
@@ -809,11 +916,12 @@ private final class Recording {
                 record.append(ScanFormat.block(pixels))
                 try stream?.write(contentsOf: record)
                 markers.record(hits, width: w, height: h)
-                quality.update(time: t, pose: pose, valid: valid, pixels: w*h, shared: coverage.overlapping)
+                quality.update(time: t, pose: pose, valid: valid, pixels: max(1, w*h - masked),
+                               shared: coverage.overlapping)
                 coverage.minimap.record(pose.columns.3, newSegment: quality.newSegment)
                 if lastKey >= 0 { seconds += min(0.5,t-lastKey) }
                 lastKey = t; bytes += record.count; count += 1
-                if count % 20 == 0 { try stream?.synchronize() }
+                if count % 20 == 0 { try checkpoint() }
                 if bytes >= Self.byteLimit || coverage.count >= ScanCoverage.limit {
                     finish("Scan saved at the size limit. Start another scan for the next area.")
                 } else if let free = availableBytes(), free < DeviceStorage.reserve {

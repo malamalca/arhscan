@@ -20,6 +20,7 @@
 		B1402C102ABCEEC300001111 /* Scanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1402C102ABCEEC300002222 /* Scanner.swift */; };
 		B1402C102ABCEEC300005555 /* MarkerDetector.c in Sources */ = {isa = PBXBuildFile; fileRef = B1402C102ABCEEC300006666 /* MarkerDetector.c */; };
 		B1402C102ABCEEC300008888 /* LiveMarkers.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1402C102ABCEEC300009999 /* LiveMarkers.swift */; };
+		B1402C102ABCEEC30000A111 /* Glass.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1402C102ABCEEC30000A222 /* Glass.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -68,6 +69,7 @@
 		B1402C102ABCEEC300006666 /* MarkerDetector.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = MarkerDetector.c; sourceTree = "<group>"; };
 		B1402C102ABCEEC300007777 /* MarkerDetector.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MarkerDetector.h; sourceTree = "<group>"; };
 		B1402C102ABCEEC300009999 /* LiveMarkers.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = LiveMarkers.swift; sourceTree = "<group>"; };
+		B1402C102ABCEEC30000A222 /* Glass.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = Glass.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -136,6 +138,7 @@
 				B1402C102ABCEEC300006666 /* MarkerDetector.c */,
 				B1402C102ABCEEC300007777 /* MarkerDetector.h */,
 				B1402C102ABCEEC300009999 /* LiveMarkers.swift */,
+				B1402C102ABCEEC30000A222 /* Glass.swift */,
 				7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */,
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
 			);
@@ -300,6 +303,7 @@
 				B1402C102ABCEEC300001111 /* Scanner.swift in Sources */,
 				B1402C102ABCEEC300005555 /* MarkerDetector.c in Sources */,
 				B1402C102ABCEEC300008888 /* LiveMarkers.swift in Sources */,
+				B1402C102ABCEEC30000A111 /* Glass.swift in Sources */,
 				1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */,
 				7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */,
 			);

@@ -1,4 +1,4 @@
-"""LidarScan recordings (.arhscan v1). All lengths are metres unless the argument name specifies mm."""
+"""LidarScan recordings (.arhscan v1–3). Lengths are metres unless marked mm."""
 import argparse
 import json
 import os
@@ -12,6 +12,7 @@ import numpy as np
 
 MAGIC = b"ARHSCAN1"
 COMPRESSED = b"ARHSCAN2"
+GLASS = b"ARHSCAN3"
 BLOCK = struct.Struct("<II")
 HEADER = struct.Struct("<IId4f16f")
 PIXEL = np.dtype([("depth", "<f4"), ("confidence", "u1"), ("rgb", "3u1")])
@@ -19,11 +20,61 @@ POINT = np.dtype([("xyz", "<3f4"), ("rgb", "3u1"), ("quality", "u1")])
 MAX_POINTS = 6_000_000
 
 
+def read_glass(f):
+    header = f.read(8 + 128*24)
+    if len(header) != 8 + 128*24:
+        raise ValueError("Incomplete glass boundaries.")
+    checksum, count = BLOCK.unpack_from(header)
+    if count > 128 or checksum != zlib.adler32(header[4:]):
+        raise ValueError("Damaged glass boundaries. Recopy the scan.")
+    panes = np.frombuffer(header, "<f4", count=count*6, offset=8).reshape(-1, 6).astype(float)
+    if (not np.isfinite(panes).all() or (np.abs(panes) > 2000).any()
+            or (panes[:, 4] >= panes[:, 5]).any()
+            or (np.sum((panes[:, :2]-panes[:, 2:4])**2, axis=1) < .0001).any()):
+        raise ValueError("Invalid glass boundaries.")
+    return panes
+
+
+def mask_glass(image, pose, intrinsics, panes):
+    """Clip camera rays before marker detection, pose correction and reconstruction."""
+    fx, fy, cx, cy = intrinsics
+    depth = image["depth"]
+    v, u = np.where(np.isfinite(depth) & (depth > 0))
+    if not len(v):
+        return image
+    d = depth[v, u].astype(float)
+    rays = np.stack(((u-cx)*d/fx, (cy-v)*d/fy, -d), axis=1) @ pose[:3, :3].T
+    rx, ry, rz = rays.T
+    x, y, z = pose[:3, 3]
+    # Cull rectangles outside the bounding box of all camera-to-sample segments.
+    low = np.minimum(rays.min(axis=0), 0) + pose[:3, 3]
+    high = np.maximum(rays.max(axis=0), 0) + pose[:3, 3]
+    blocked = np.zeros(len(d), bool)
+    for ax, az, bx, bz, bottom, top in panes:
+        if (min(ax, bx) > high[0] or max(ax, bx) < low[0] or top < low[1] or bottom > high[1]
+                or min(az, bz) > high[2] or max(az, bz) < low[2]):
+            continue
+        dx, dz = bx-ax, bz-az
+        ox, oz = ax-x, az-z
+        det = rx*dz - rz*dx
+        det[np.abs(det) <= 1e-7] = np.inf
+        t = (ox*dz - oz*dx) / det
+        s = (ox*rz - oz*rx) / det
+        height = y + t*ry
+        blocked |= ((t > 0) & ((1-t)*d > .03) & (s >= 0) & (s <= 1)
+                    & (height >= bottom) & (height <= top))
+    if blocked.any():
+        image = image.copy()
+        image[v[blocked], u[blocked]] = np.zeros((), PIXEL)
+    return image
+
+
 def frames(path):
     with open(path, "rb") as f:
         magic = f.read(8)
-        if magic not in (MAGIC, COMPRESSED):
-            raise ValueError("Select an .arhscan v1 or v2 recording.")
+        if magic not in (MAGIC, COMPRESSED, GLASS):
+            raise ValueError("Select an .arhscan v1, v2 or v3 recording.")
+        panes = read_glass(f) if magic == GLASS else ()
         while header := f.read(HEADER.size):
             if len(header) != HEADER.size:
                 yield None
@@ -38,7 +89,7 @@ def frames(path):
                     or not np.allclose(pose[:3, :3].T @ pose[:3, :3],
                                        np.eye(3), atol=0.01)):
                 raise ValueError("Invalid frame dimensions, calibration or pose.")
-            if magic == COMPRESSED:
+            if magic != MAGIC:
                 marker = f.read(BLOCK.size)
                 if len(marker) < BLOCK.size:
                     yield None
@@ -67,7 +118,10 @@ def frames(path):
             if len(pixels) < w*h:
                 yield None
                 return
-            yield pixels.reshape(h, w), pose, (fx, fy, cx, cy)
+            image = pixels.reshape(h, w)
+            if len(panes):
+                image = mask_glass(image, pose, (fx, fy, cx, cy), panes)
+            yield image, pose, (fx, fy, cx, cy)
 
 
 def compact_pixels(image, pose, intrinsics, seen, token):

@@ -4,6 +4,76 @@ import Compression
 @testable import Runner
 
 final class RunnerTests: XCTestCase {
+    func testGlassWindowUsesFiniteWorldBoundsAndBothSides() throws {
+        let transform = simd_float4x4(columns: (
+            SIMD4<Float>(1,0,0,0), SIMD4<Float>(0,0,1,0),
+            SIMD4<Float>(0,-1,0,0), SIMD4<Float>(0,0,-1,1)))
+        let pane = try XCTUnwrap(GlassPane.boundary([
+            SIMD3(-0.6,0,-0.4), SIMD3(0.6,0,-0.4), SIMD3(0.6,0,0.4), SIMD3(-0.6,0,0.4)
+        ], transform: transform))
+        let eye = SIMD4<Float>(0,0,0,1), far = SIMD4<Float>(0,0,-2,1)
+        XCTAssertTrue(pane.inView(matrix_identity_float4x4, lens: SIMD4(2,2,2,1), width: 5, height: 3))
+        XCTAssertTrue(pane.blocks(from: eye, point: far, depth: 2))
+        XCTAssertTrue(pane.blocks(from: far, point: eye, depth: 2))
+        XCTAssertFalse(pane.blocks(from: eye, point: SIMD4(0,0,-1.02,1), depth: 1.02))
+        XCTAssertFalse(pane.blocks(from: eye, point: SIMD4(0,0,-0.5,1), depth: 0.5))
+        XCTAssertFalse(pane.blocks(from: eye, point: SIMD4(2,0,-2,1), depth: 2))
+        XCTAssertFalse(pane.blocks(from: eye, point: SIMD4(0,1,-2,1), depth: 2))
+        XCTAssertFalse(pane.blocks(from: eye, point: SIMD4(2,0,0,1), depth: 2))
+        var map = ScanMinimap()
+        map.record(eye, newSegment: true)
+        map.add(far, index: 0, origin: eye, depth: 2)
+        XCTAssertEqual(map.snapshot(excluding: [pane])?["points"]?.data.count, 0)
+        XCTAssertEqual(map.snapshot?["points"]?.data.count, 16)
+    }
+
+    func testGlassHeaderMatchesWindowsFixture() throws {
+        let pane = try XCTUnwrap(GlassPane(SIMD4(-0.6,-0.4,-1,1), SIMD4(0.6,0.4,-1,1)))
+        let header = ScanFormat.glassHeader([pane])
+        XCTAssertEqual(header.count, 3088)
+        XCTAssertEqual(Data(header.prefix(8)), Data("ARHSCAN3".utf8))
+        // Adler-32 of struct.pack("<I6f", 1, -.6, -1, .6, -1, -.4, .4) + bytes(127*24).
+        XCTAssertEqual(Array(header[8..<16]), [220,11,81,190,1,0,0,0])
+    }
+
+    func testGlassManualCornersNeedFreshDepthAndUndo() {
+        var filter = GlassFilter()
+        let depth = [Float](repeating: 1, count: 25)
+        func aim(_ x: Float, _ y: Float, quality: UInt8 = 2) {
+            var pose = matrix_identity_float4x4
+            pose.columns.3 = SIMD4(x,y,0,1)
+            let confidence = [UInt8](repeating: quality, count: 25)
+            depth.withUnsafeBytes { d in
+                confidence.withUnsafeBytes { q in
+                    filter.aim(depth: d.baseAddress!, stride: 20, confidence: q.baseAddress!,
+                               confidenceStride: 5, width: 5, height: 5, lens: SIMD4(4,4,2,2),
+                               pose: pose, time: 10)
+                }
+            }
+        }
+        aim(0,0,quality: 0)
+        filter.mark(now: 10)
+        XCTAssertNil(filter.first)
+        aim(0,0)
+        filter.mark(now: 11)
+        XCTAssertNil(filter.first)
+        filter.mark(now: 10.1)
+        XCTAssertEqual(filter.first, SIMD4(0,0,-1,1))
+        aim(1,0)
+        filter.mark(now: 10.1)
+        XCTAssertTrue(filter.manual.isEmpty)
+        aim(1,1)
+        filter.mark(now: 10.1)
+        XCTAssertNil(filter.first)
+        filter.automatic = false
+        XCTAssertEqual(filter.panes.count, 1)
+        filter.undo()
+        XCTAssertTrue(filter.panes.isEmpty)
+        filter.mark(now: 10.1)
+        filter.undo()
+        XCTAssertNil(filter.first)
+    }
+
     func testLiveSheetDetectionAndCompactMargin() throws {
         let w = 128, h = 96
         let luma = UnsafeMutablePointer<UInt8>.allocate(capacity: w*h)
@@ -342,6 +412,12 @@ final class RunnerTests: XCTestCase {
         XCTAssertFalse(filter.keep(p, 2, 2, 1))
         XCTAssertTrue(filter.keep(p, 2, 4, 4))
         filter.begin(48)
+        XCTAssertTrue(filter.keep(p, 2, 1, 1))
+        filter.begin(49)
+        XCTAssertTrue(filter.keep(p, 2, 1, 1, behindGlass: true))
+        filter.begin(50)
+        XCTAssertTrue(filter.keep(p, 2, 1, 1, behindGlass: true))
+        filter.begin(51)
         XCTAssertTrue(filter.keep(p, 2, 1, 1))
     }
 

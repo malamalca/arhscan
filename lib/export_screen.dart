@@ -247,7 +247,7 @@ class _ExportScreenState extends State<ExportScreen> {
           option(
             ExportFormat.arhscan,
             Icons.inventory_2_outlined,
-            'Original recording with all saved frames',
+            'Original frames may include points behind glass',
           ),
           if (failure != null)
             Text(

@@ -309,6 +309,8 @@ void main() {
       var thermal = 'nominal';
       String? warning;
       var mode = 'ready';
+      bool glass = false, auto = true, pending = false;
+      int manual = 0;
       final actions = <String>[];
       final channels = <MethodChannel>[];
 
@@ -325,6 +327,17 @@ void main() {
             if (cmd.method != 'status') {
               actions.add(cmd.method);
             }
+            if (cmd.method == 'start' || cmd.method == 'startLossless') {
+              glass = cmd.arguments == true;
+            } else if (cmd.method == 'glassAuto') {
+              auto = !auto;
+            } else if (cmd.method == 'glassMark') {
+              if (pending) manual++;
+              pending = !pending;
+            } else if (cmd.method == 'glassUndo') {
+              if (!pending) manual--;
+              pending = false;
+            }
             mode = switch (cmd.method) {
               'start' || 'startLossless' || 'resume' => 'recording',
               'pause' => 'paused',
@@ -334,6 +347,14 @@ void main() {
             };
             return <String, dynamic>{
               'mode': mode,
+              if (glass) ...{
+                'glassAuto': auto,
+                'glassSupported': true,
+                'glassWindows': auto ? 1 : 0,
+                'glassManual': manual,
+                'glassPending': pending,
+                'glassDepth': tracking ? 1.24 : null,
+              },
               'tracking': tracking,
               'battery': 74,
               'charging': false,
@@ -401,6 +422,7 @@ void main() {
       await tick();
       await press('Start scan');
       expect(find.text('REC   00:31'), findsOneWidget);
+      expect(find.text('Mark glass'), findsNothing);
       expect(find.text('Estimating…'), findsOneWidget);
       expect(find.text('ID 3 · 1×'), findsOneWidget);
       observations = 2;
@@ -461,9 +483,31 @@ void main() {
       expect(actions, ['start', 'pause', 'resume', 'stop', 'close']);
       expect(channels.length, 2);
       await press('Lossless');
+      await press('Stop at glass');
       observations = 0;
       await press('Start scan');
       expect(actions.last, 'startLossless');
+      expect(find.text('Glass'), findsOneWidget);
+      await press('Auto 1');
+      expect(find.text('Auto off'), findsOneWidget);
+      await press('Mark glass');
+      expect(find.textContaining('diagonally opposite'), findsOneWidget);
+      await tester.tap(find.byTooltip('Cancel first corner'));
+      await tick();
+      await press('Pause');
+      await press('Mark glass');
+      await press('Set opposite');
+      expect(find.text('Mark glass (1)'), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.undo));
+      await tick();
+      expect(find.text('Mark glass'), findsOneWidget);
+      tracking = false;
+      await tick();
+      await press('Mark glass');
+      expect(actions.last, 'glassUndo');
+      tracking = true;
+      await tick();
+      await press('Resume');
       expect(find.text('No shared ID yet · Previous 7'), findsOneWidget);
       observations = 1;
       await tick();
