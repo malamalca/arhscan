@@ -161,6 +161,11 @@ class AlignmentReport extends StatelessWidget {
               Text(
                 "${scan['frames']} frames  ·  ${(scan['bytes'] / 1000000).toStringAsFixed(2)} MB  ·  ArUco IDs ${scan['markers'].isEmpty ? 'none' : scan['markers'].join(', ')}",
               ),
+              if (scan['partial'] == true)
+                const Text(
+                  'Damaged or incomplete frames skipped. If you copied this file, compare its size with the original.',
+                  style: TextStyle(color: Colors.amber),
+                ),
               if (scan['loops'].isEmpty)
                 const Text(
                   'No verified return pass',

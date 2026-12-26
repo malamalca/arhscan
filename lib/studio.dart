@@ -418,7 +418,7 @@ class _StudioState extends State<Studio> {
             ),
             if (c.partial)
               const Text(
-                'Incomplete last frame skipped.',
+                'Damaged or incomplete frames skipped.',
                 style: TextStyle(color: Colors.amber),
               ),
             options(

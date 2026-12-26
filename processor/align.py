@@ -198,6 +198,7 @@ class Window:
 def inspect(path, minimum, limit):
     poses, windows, points, tags = [], [], [], {}
     observations = []
+    partial = False
     def finish():
         middle = len(poses)-1-(len(points)-1)//2
         windows.append(Window(middle, Z_UP @ poses[middle], sample(np.vstack(points)),
@@ -206,7 +207,8 @@ def inspect(path, minimum, limit):
         tags.clear()
     for frame in scan.frames(path):
         if frame is None:
-            raise ValueError(f"{path.name} is incomplete. Recopy the finished file before alignment.")
+            partial = True
+            continue
         image, pose, intrinsics = frame
         poses.append(pose)
         found = detect(image, pose, intrinsics, minimum, limit)
@@ -222,7 +224,7 @@ def inspect(path, minimum, limit):
         finish()
     if not any(len(w.xyz) for w in windows):
         raise ValueError(f"No usable points in {path.name}. Check range and confidence.")
-    return poses, windows, observations
+    return poses, windows, observations, partial
 
 
 def loops(windows):
@@ -321,7 +323,7 @@ class Segment:
 
 def segment(path, minimum, limit):
     start = time.perf_counter()
-    poses, windows, observations = inspect(path, minimum, limit)
+    poses, windows, observations, partial = inspect(path, minimum, limit)
     links = loops(windows)
     corrections = [np.eye(4)] * len(poses)
     if links:
@@ -351,7 +353,8 @@ def segment(path, minimum, limit):
         camera = (Z_UP @ poses[windows[j].frame])[:3, 3]
         info["offsetMm"] = round(1000*np.linalg.norm(apply(link.matrix, camera)-camera), 1)
         summary.append(info)
-    report = dict(file=path.name, frames=len(poses), markers=sorted(tags), loops=summary,
+    report = dict(file=path.name, frames=len(poses), partial=partial,
+                  markers=sorted(tags), loops=summary,
                   bytes=path.stat().st_size, analysisSeconds=round(time.perf_counter()-start, 3))
     # Retain only a small model and the endpoints for building registration.
     stride = max(1, sum(len(w.xyz) for w in windows)//150000)

@@ -71,59 +71,81 @@ def mask_glass(image, pose, intrinsics, panes):
     return image
 
 
+def unpack(payload, checksum, expected):
+    """Decode one v2 or v3 pixel block without trusting its contents."""
+    if len(payload) < expected:
+        codec = zlib.decompressobj(wbits=-15)
+        try:
+            payload = codec.decompress(payload, expected+1)
+        except zlib.error as exc:
+            raise ValueError("Damaged .arhscan compressed frame.") from exc
+        if len(payload) != expected or not codec.eof or codec.unused_data:
+            raise ValueError("Invalid .arhscan compressed frame.")
+    if zlib.adler32(payload) != checksum:
+        raise ValueError(".arhscan frame checksum mismatch. Recopy the recording.")
+    return payload
+
+
 def frames(path):
+    """Yield (image, pose, intrinsics), or None in place of an unusable frame.
+
+    Skip a damaged frame if its declared length still leads to the next one. Stop
+    at a damaged header or a truncated frame. Raise if damage leaves no frames.
+    Every pass over a file skips the same frames, so callers can number the rest.
+    """
     with open(path, "rb") as f:
         magic = f.read(8)
         if magic not in (MAGIC, COMPRESSED, GLASS):
             raise ValueError("Select an .arhscan v1, v2 or v3 recording.")
         panes = read_glass(f) if magic == GLASS else ()
+        decoded, damage = 0, None
         while header := f.read(HEADER.size):
             if len(header) != HEADER.size:
                 yield None
-                return
+                break
             w, h, stamp, fx, fy, cx, cy, *matrix = HEADER.unpack(header)
-            pose = np.asarray(matrix, np.float32).reshape(4, 4).T
-            if (not (0 < w <= 1024 and 0 < h <= 1024)
-                    or not np.isfinite([stamp, fx, fy, cx, cy, *matrix]).all()
-                    or min(fx, fy) <= 0 or max(fx, fy) > 10000
-                    or abs(cx) > w or abs(cy) > h or np.abs(pose).max() > 2000
-                    or not np.allclose(pose[3], [0, 0, 0, 1], atol=0.001)
-                    or not np.allclose(pose[:3, :3].T @ pose[:3, :3],
-                                       np.eye(3), atol=0.01)):
-                raise ValueError("Invalid frame dimensions, calibration or pose.")
+            if not (0 < w <= 1024 and 0 < h <= 1024) or not np.isfinite(stamp):
+                damage = ValueError("Invalid frame dimensions, calibration or pose.")
+                yield None
+                break
+            size = expected = w*h*PIXEL.itemsize
+            checksum = None
             if magic != MAGIC:
                 marker = f.read(BLOCK.size)
                 if len(marker) < BLOCK.size:
                     yield None
-                    return
+                    break
                 size, checksum = BLOCK.unpack(marker)
-                expected = w*h*PIXEL.itemsize
                 if not 0 < size <= expected:
-                    raise ValueError("Invalid .arhscan frame length.")
-                payload = f.read(size)
-                if len(payload) < size:
+                    damage = ValueError("Invalid .arhscan frame length.")
                     yield None
-                    return
-                if size < expected:
-                    codec = zlib.decompressobj(wbits=-15)
-                    try:
-                        payload = codec.decompress(payload, expected+1)
-                    except zlib.error as exc:
-                        raise ValueError("Damaged .arhscan compressed frame.") from exc
-                    if len(payload) != expected or not codec.eof or codec.unused_data:
-                        raise ValueError("Invalid .arhscan compressed frame.")
-                if zlib.adler32(payload) != checksum:
-                    raise ValueError(".arhscan frame checksum mismatch. Recopy the recording.")
-                pixels = np.frombuffer(payload, PIXEL)
-            else:
-                pixels = np.fromfile(f, PIXEL, count=w*h)
-            if len(pixels) < w*h:
+                    break
+            payload = f.read(size)
+            if len(payload) < size:
                 yield None
-                return
-            image = pixels.reshape(h, w)
+                break
+            pose = np.asarray(matrix, np.float32).reshape(4, 4).T
+            try:
+                if (not np.isfinite([fx, fy, cx, cy, *matrix]).all()
+                        or min(fx, fy) <= 0 or max(fx, fy) > 10000
+                        or abs(cx) > w or abs(cy) > h or np.abs(pose).max() > 2000
+                        or not np.allclose(pose[3], [0, 0, 0, 1], atol=0.001)
+                        or not np.allclose(pose[:3, :3].T @ pose[:3, :3],
+                                           np.eye(3), atol=0.01)):
+                    raise ValueError("Invalid frame dimensions, calibration or pose.")
+                if checksum is not None:
+                    payload = unpack(payload, checksum, expected)
+            except ValueError as error:
+                damage = error
+                yield None
+                continue
+            image = np.frombuffer(payload, PIXEL).reshape(h, w)
             if len(panes):
                 image = mask_glass(image, pose, (fx, fy, cx, cy), panes)
+            decoded += 1
             yield image, pose, (fx, fy, cx, cy)
+        if damage and not decoded:
+            raise damage
 
 
 def compact_pixels(image, pose, intrinsics, seen, token):
@@ -171,7 +193,7 @@ def compress(src, destination, compact=True):
                 count = kept = 0
                 for frame in frames(src):
                     if frame is None:
-                        raise ValueError("The original has an incomplete final frame.")
+                        raise ValueError("The original has a damaged or incomplete frame.")
                     image, pose, intrinsics = frame
                     header = headers.read(HEADER.size)
                     headers.seek(image.nbytes, 1)
@@ -231,7 +253,7 @@ def exposure_gains(src, minimum, limit, poses=None):
     count = 0
     for frame in frames(src):
         if frame is None:
-            break
+            continue
         image, pose, intrinsics = frame
         i = count
         if poses is not None:
@@ -332,7 +354,7 @@ def reconstruct(sources, folder, mm, minimum, limit, color):
         for frame in frames(src):
             if frame is None:
                 partial = True
-                break
+                continue
             image, pose, intrinsics = frame
             if ((poses is not None and loaded >= len(poses)) or
                     (gains is not None and loaded >= len(gains))):

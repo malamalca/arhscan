@@ -113,7 +113,7 @@ For frame rate, heat and memory checks, stop the debug session and run `flutter 
 | [processor/scan.py](processor/scan.py) | Reads frames, projects them into 3D, selects points per voxel and writes E57/PLY. |
 | [lib/studio.dart](lib/studio.dart) and [lib/cloud.dart](lib/cloud.dart) | Windows processor launcher and filters, shared 3D renderer and touch controls. |
 | [test/capture_test.dart](test/capture_test.dart) | Simulates the native camera channel and exercises capture controls. |
-| [processor/test_scan.py](processor/test_scan.py) | Synthetic round trip, confidence filtering, coordinate axes and truncated files. |
+| [processor/test_scan.py](processor/test_scan.py) | Synthetic round trip, confidence filtering, coordinate axes, damaged and truncated files. |
 
 ### Capture behavior to preserve
 
@@ -192,7 +192,7 @@ Viewer and version / pass or follow-up / first reproducible error
 | Start stays disabled | Read the hint, verify rear LiDAR capability, move slowly toward a textured wall and check tracking plus `sceneDepth?.confidenceMap`. |
 | Black preview or missing native method | Check the first Xcode console error, platform view registration and channel ID. Perform a full rebuild after native edits. |
 | Preview is correct but export is mirrored or shifted | Check intrinsics scaling, column-major camera pose and sensor orientation in the writer and reader. Compare the native header test with the Python fixture. |
-| Windows says the last frame is incomplete | Compare transferred byte counts and recopy the finished file. Complete earlier frames can be read. Preserve the original before investigating. |
+| Windows says damaged or incomplete frames were skipped | Compare transferred byte counts and recopy the finished file. The remaining frames can be read and aligned. Preserve the original before investigating. |
 | Doubled walls on return | Compare short and long passes. Use **Align scans → Check loops** on Windows. Inspect the offset and compare against independent measurements. See the [alignment field test](ALIGNMENT.md). |
 
 ## 7. Next development work

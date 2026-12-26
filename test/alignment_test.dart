@@ -71,6 +71,7 @@ void main() {
             },
             {
               'file': 'B',
+              'partial': true,
               'frames': 6,
               'bytes': 1000,
               'markers': [],
@@ -92,6 +93,8 @@ void main() {
     expect(find.textContaining('85 mm offset'), findsOneWidget);
     expect(find.textContaining('82% overlap'), findsOneWidget);
     expect(find.textContaining('No verified'), findsOneWidget);
+    // Only the scan with skipped frames carries the warning.
+    expect(find.textContaining('frames skipped'), findsOneWidget);
   });
 
   testWidgets(

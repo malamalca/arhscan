@@ -51,15 +51,40 @@ class Registration(unittest.TestCase):
             np.testing.assert_array_equal(bits, cv2.aruco.generateImageMarker(
                 align.DICTIONARY, marker, 6))
 
-    def test_conflicting_markers_and_truncated_files(self):
+    def test_conflicting_markers(self):
         tags = align.detect(*marker_frame([1, 2], np.eye(4)), 1, 4)
         moved = {1: tags[1], 2: tags[2]+[0, 0, .3]}
         with self.assertRaisesRegex(ValueError, 'Inconsistent'):
             align.marker_match(tags, moved, [], [])
-        capture(self.paths[0], [marker_frame([1], np.eye(4))]*2)
-        with self.paths[0].open('ab') as stream:
-            stream.write(b'x')
-        with self.assertRaisesRegex(ValueError, 'incomplete'):
+
+    def test_damaged_and_truncated_scans_still_align(self):
+        moves = [np.eye(4), align.rigid(1.7, [3, 5, 2]), align.rigid(-.8, [-1, 5, 0])]
+        for path, mat in zip(self.paths, moves):
+            # Give every frame its own pose so a numbering error cannot hide.
+            capture(path, [marker_frame([1, 2], mat @ align.rigid(0, [.02*i, 0, 0]))
+                           for i in range(4)])
+        size = (self.paths[0].stat().st_size-8)//4
+        with self.paths[1].open('r+b') as stream:
+            stream.seek(8 + size + 32)  # Pose of the second frame.
+            stream.write(np.float32(np.nan).tobytes())
+        with self.paths[2].open('r+b') as stream:
+            stream.truncate(8 + 4*size - 100)
+        for color in ('balanced', 'original'):
+            info = align.align(self.paths, self.root, color=color, require_markers=True)
+            self.assertTrue(info['partial'])
+            scans = info['alignment']['scans']
+            self.assertEqual([s['partial'] for s in scans], [False, True, True])
+            self.assertEqual([s['frames'] for s in scans], [4, 3, 3])
+            saved = json.loads((self.root / 'alignment.json').read_text())['scans']
+            self.assertEqual([len(s['correctedPoses']) for s in saved], [4, 3, 3])
+            x = [pose[0][3] for pose in saved[1]['correctedPoses']]
+            np.testing.assert_allclose(np.diff(x), [.04, .02], atol=1e-5)
+
+    def test_scan_without_complete_frames_is_rejected(self):
+        capture(self.paths[0], [marker_frame([1], np.eye(4))])
+        with self.paths[0].open('r+b') as stream:
+            stream.truncate(5000)
+        with self.assertRaisesRegex(ValueError, 'No usable points'):
             align.align(self.paths[:1], self.root)
 
     def test_building_cycle(self):
