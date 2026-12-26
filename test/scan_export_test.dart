@@ -147,6 +147,59 @@ void main() {
     },
   );
 
+  test('Large exports checksum every batched page and match the estimate', () {
+    final frame = compressedScan.sublist(8);
+    source.writeAsBytesSync([
+      ...compressedScan,
+      for (int i = 1; i < 8000; i++) ...frame,
+    ]);
+    for (final (format, compress, tolerance) in [
+      (ExportFormat.e57, false, .02),
+      (ExportFormat.las, true, .02),
+    ]) {
+      final file = File('${temp.path}/large-$compress.${format.name}');
+      exportCloud(source, file, format, compressE57: compress);
+      final size = file.lengthSync();
+      expect(
+        estimateExport(source, format, compress: compress),
+        closeTo(size, size * tolerance),
+      );
+      if (format == ExportFormat.las) continue;
+      final bytes = file.readAsBytesSync();
+      final data = ByteData.sublistView(bytes);
+      expect(bytes.length, greaterThan(3 * 64 * 1024));
+      expect(data.getUint64(16, le), bytes.length);
+      for (int page = 0; page < bytes.length; page += 1024) {
+        var crc = 0xffffffff;
+        for (int i = 0; i < 1020; i++) {
+          crc ^= bytes[page + i];
+          for (int bit = 0; bit < 8; bit++) {
+            crc = (crc >> 1) ^ (crc.isOdd ? 0x82f63b78 : 0);
+          }
+        }
+        expect(data.getUint32(page + 1020), crc ^ 0xffffffff);
+      }
+    }
+  });
+
+  test('Export stops before writing if storage is too low', () {
+    final file = File('${temp.path}/low.las');
+    expect(
+      () =>
+          exportCloud(source, file, ExportFormat.las, freeBytes: 50 * 1000000),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'message',
+          allOf(contains('LAS'), contains('50 MB is free')),
+        ),
+      ),
+    );
+    expect(file.existsSync(), isFalse);
+    exportCloud(source, file, ExportFormat.las, freeBytes: 200 * 1000000);
+    expect(file.existsSync(), isTrue);
+  });
+
   test(
     'Export cannot overwrite the source or silently accept corrupt data',
     () {

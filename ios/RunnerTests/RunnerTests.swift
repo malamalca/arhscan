@@ -61,6 +61,48 @@ final class RunnerTests: XCTestCase {
         XCTAssertEqual(history.counts[7], 2)
     }
 
+    func testMarkerRecoversFromABadFirstPosition() {
+        func hit(_ x: Float) -> LiveMarker {
+            LiveMarker(id: 4, corners: [], center: SIMD4<Float>(x, 0, -1, 1))
+        }
+        var history = MarkerHistory()
+        history.record([hit(0.5)], width: 256, height: 192)
+        history.record([hit(0)], width: 256, height: 192)
+        XCTAssertEqual(history.visible.first?.issue, "Check position")
+        XCTAssertEqual(history.counts[4], 1)
+        history.record([hit(0.01)], width: 256, height: 192)
+        XCTAssertNil(history.visible.first?.issue)
+        XCTAssertEqual(history.counts[4], 2)
+        // Two outliers cannot replace a position with as many observations.
+        history.record([hit(0.5)], width: 256, height: 192)
+        history.record([hit(0.5)], width: 256, height: 192)
+        XCTAssertEqual(history.visible.first?.issue, "Check position")
+        XCTAssertEqual(history.counts[4], 2)
+    }
+
+    func testDepthIntrinsicsPointAtPixelCenters() {
+        let k = simd_float3x3(columns: (
+            SIMD3<Float>(1500, 0, 0), SIMD3<Float>(0, 1500, 0), SIMD3<Float>(960, 720, 1)))
+        let lens = ScanFormat.intrinsics(k, imageWidth: 1920, imageHeight: 1440, width: 256, height: 192)
+        XCTAssertLessThan(simd_distance(lens, SIMD4<Float>(200, 200, 127.5, 95.5)), 1e-3)
+        // Depth column 10 covers image columns 75 to 82.5.
+        XCTAssertEqual((10 - lens.z) / lens.x, (78.75 - 960) / 1500, accuracy: 1e-6)
+    }
+
+    func testAbandonedExportsAreRemovedAlone() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: root) }
+        for name in ["arhscan-export-AbC", "other"] {
+            let folder = root.appendingPathComponent(name)
+            try files.createDirectory(at: folder, withIntermediateDirectories: false)
+            try Data([1]).write(to: folder.appendingPathComponent("Room.las"))
+        }
+        ScanLibrary.removeExports(in: root)
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: root.path), ["other"])
+    }
+
     func testMinimapSamplesOnlyNewCellsAndKeepsStartAndBreaks() {
         var coverage = ScanCoverage()
         let origin = SIMD4<Float>(0, 0, 0, 1)

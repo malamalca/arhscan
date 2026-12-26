@@ -296,7 +296,10 @@ class _ViewerState extends State<Viewer> {
 
   @override
   Widget build(BuildContext context) {
-    final canvas = CustomPaint(key: viewport, painter: projection);
+    // Button effects must not redraw the whole cloud.
+    final canvas = RepaintBoundary(
+      child: CustomPaint(key: viewport, painter: projection),
+    );
     final controls = <Widget>[
       tool(
         'Orbit view',

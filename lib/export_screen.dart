@@ -7,14 +7,15 @@ import 'package:flutter/services.dart';
 import 'main.dart';
 import 'scan_export.dart';
 
-void _convert((String, String, ExportFormat, bool, SendPort) request) {
-  final (source, output, format, compressE57, port) = request;
+void _convert((String, String, ExportFormat, bool, int?, SendPort) request) {
+  final (source, output, format, compressE57, freeBytes, port) = request;
   try {
     final partial = exportCloud(
       File(source),
       File(output),
       format,
       compressE57: compressE57,
+      freeBytes: freeBytes,
       onProgress: port.send,
     );
     port.send(partial);
@@ -50,13 +51,25 @@ class _ExportScreenState extends State<ExportScreen> {
     super.dispose();
   }
 
+  // Auto-Lock would suspend the app and stall a long conversion.
+  Future<void> keepAwake(bool on) async {
+    try {
+      await library.invokeMethod<void>('keepAwake', on);
+    } on PlatformException {
+      // The export still works while the screen stays on.
+    }
+  }
+
   Future<bool> convert(String path, String output, ExportFormat format) async {
     final messages = ReceivePort();
     try {
+      await keepAwake(true);
+      final free = await library.invokeMethod<int>('freeSpace');
+      if (!mounted) return false;
       final port = messages.sendPort;
       worker = await Isolate.spawn(
         _convert,
-        (path, output, format, compressE57, port),
+        (path, output, format, compressE57, free, port),
         onError: port,
         onExit: port,
       );
@@ -77,6 +90,7 @@ class _ExportScreenState extends State<ExportScreen> {
     } finally {
       messages.close();
       worker = null;
+      await keepAwake(false);
     }
   }
 
@@ -107,9 +121,9 @@ class _ExportScreenState extends State<ExportScreen> {
           final proceed = await showDialog<bool>(
             context: context,
             builder: (context) => AlertDialog(
-              title: const Text('Incomplete last frame'),
+              title: const Text('Incomplete recording'),
               content: const Text(
-                'The last frame was skipped. Export the remaining points?',
+                'Some frames are damaged or incomplete and were skipped. Export the remaining points?',
               ),
               actions: [
                 TextButton(

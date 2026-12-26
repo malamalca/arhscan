@@ -9,6 +9,7 @@ import UIKit
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    ScanLibrary.discardAbandonedExports()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
@@ -22,6 +23,21 @@ import UIKit
       }
       library = channel
     }
+  }
+}
+
+enum DeviceStorage {
+  // Never fill the volume completely. Other apps and iOS need room to work.
+  static let reserve = 100_000_000
+
+  // The plain reading leaves out space that iOS can clear. Asking for that too
+  // is slower, so do it only if the plain reading is below `enough`.
+  static func available(at folder: URL, enough: Int = 500_000_000) -> Int? {
+    let plain = (try? folder.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?.volumeAvailableCapacity
+    if let plain = plain, plain >= enough { return plain }
+    let wide = (try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+      .volumeAvailableCapacityForImportantUsage
+    return [plain, wide.map { Int($0) }].compactMap { $0 }.max()
   }
 }
 
@@ -83,9 +99,42 @@ enum ScanLibrary {
     return file
   }
 
+  // If iOS ends the app during an export, its temporary folder stays behind.
+  // No export can be running this early in a launch.
+  static func discardAbandonedExports() {
+    queue.async { removeExports(in: FileManager.default.temporaryDirectory) }
+  }
+
+  static func removeExports(in temporary: URL) {
+    let folders = (try? FileManager.default.contentsOfDirectory(
+      at: temporary, includingPropertiesForKeys: nil)) ?? []
+    for folder in folders where folder.lastPathComponent.hasPrefix("arhscan-export-") {
+      try? FileManager.default.removeItem(at: folder)
+    }
+  }
+
   static func handle(_ call: FlutterMethodCall, reply: @escaping FlutterResult) {
     let method = call.method
     let scan = call.arguments as? [String: Any]
+    if method == "keepAwake" || method == "openSettings" {
+      let awake = call.arguments as? Bool ?? false
+      DispatchQueue.main.async {
+        if method == "keepAwake" {
+          UIApplication.shared.isIdleTimerDisabled = awake
+        } else if let url = URL(string: UIApplication.openSettingsURLString) {
+          UIApplication.shared.open(url)
+        }
+        reply(nil)
+      }
+      return
+    }
+    if method == "freeSpace" {
+      queue.async {
+        let free = DeviceStorage.available(at: FileManager.default.temporaryDirectory, enough: .max)
+        DispatchQueue.main.async { reply(free) }
+      }
+      return
+    }
     guard ["list", "share", "delete", "previewPath"].contains(method) else {
       reply(FlutterMethodNotImplemented)
       return

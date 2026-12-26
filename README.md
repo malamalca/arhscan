@@ -22,11 +22,13 @@ The centered home menu opens with the camera off. **New Scan** opens the camera 
 
 **Saved Scans** lists recordings newest first. Tap a filename to open its 3D preview without starting the camera. Drag with one finger to orbit, pinch to zoom and slide two fingers to pan. **Fit** recenters the scan. Switch between **Top** and **Orbit**, or tap **Height** to toggle between height coloring and captured RGB. **Measure** shows the 3D distance between two tapped preview points. These measurements are approximate.
 
-The phone reads the file locally, keeps medium and high confidence samples from 0.25–5 m and displays up to 80,000 points. A warning appears if the last frame is incomplete. Go back to stop loading or choose another recording. Tap the trash icon and confirm **Delete** to permanently remove that recording from the phone. Copies you already shared are unaffected.
+The phone reads the file locally, keeps medium and high confidence samples from 0.25–5 m and displays up to 80,000 points. Long scans use up to every fourth frame for the preview, while exports use all of them. Damaged or incomplete frames are skipped with a warning. Go back to stop loading or choose another recording. Tap the trash icon and confirm **Delete** to permanently remove that recording from the phone. Copies you already shared are unaffected.
 
 Tap the **Export** icon beside the filename or in the 3D viewer. Choose **E57** or **LAS** for a colored, Z-up point cloud in meters. Both include all usable samples from complete frames, including repeat observations, with the original RGB colors. Choose **ARHSCAN** to keep the original recording for further processing. Use the iOS share sheet to save the file or send it to another app.
 
 **Compress E57** is on by default. It rounds each coordinate to the nearest millimeter and packs the values into a standard `.e57` file. No unzipping is required. Turn the switch off before tapping **E57** to export floating-point coordinates instead. LAS always uses millimeter precision.
+
+The app estimates the export size first and stops if storage is too low. The screen stays awake during the conversion. LAS can take several times the space of the recording. Files left behind by an interrupted export are removed the next time the app launches.
 
 ## Battery and recording time
 
@@ -36,7 +38,7 @@ After five seconds of recorded data, the estimate shows how much longer the curr
 
 **Battery** enters the estimate after at least two minutes of uninterrupted, unplugged recording and a drop of at least three percentage points. Pausing, losing tracking or connecting power resets the battery estimate. The remaining time is approximate. A warning appears in the final estimated minute.
 
-**Warm** indicates elevated temperature. If a serious or critical heat warning appears, finish the scan and let the phone cool. These warnings leave the recording controls available. The app does not stop recording based on an estimate.
+**Warm** indicates elevated temperature. If a serious or critical heat warning appears, finish the scan and let the phone cool. These warnings leave the recording controls available. When the phone is hot, the camera view and overlay update less often. After about 20 seconds of critical heat, or with less than 100 MB free, the app stops recording and saves the scan. Recording needs at least 200 MB to start. The app does not stop recording based on an estimate.
 
 ## Scanning quality assistant
 
@@ -64,7 +66,7 @@ During **Pause**, the position follows the phone while the path and scanned area
 Print the [ArUco sheets](markers.html) and fix two different IDs near a doorway, far enough apart to help alignment. Keep each sheet in one location. Start recording, face the full sheet from about 0.6–1 m away and hold still for two seconds. Detection runs locally on recording keyframes in both modes. Keep the white margin in view.
 
 - **Yellow** marks the first saved observation with usable depth. **Mint** means at least two saved observations agree on the marker center within 5 cm.
-- **Orange** means the current observation did not count. For **Check depth**, face the sheet squarely and move closer. For **Check position**, verify that the sheet stayed fixed. **Duplicate ID** means the same ID appears twice in view.
+- **Orange** means the current observation did not count. For **Check depth**, face the sheet squarely and move closer. For **Check position**, verify that the sheet stayed fixed. If more observations support the new position than the old one, the count switches to it. **Duplicate ID** means the same ID appears twice in view.
 - The scrollable summary keeps the counts visible after a marker leaves view. **ID 7 · 2×** means two accepted frames. If the preceding scan had repeated IDs, the next scan shows **No shared ID yet** until it records one of those IDs twice. **Shared IDs** lists the matches. This comparison lasts only for consecutive scans in the current app session.
 
 The phone checks the center of the sheet. Windows independently verifies the depth plane and corners before alignment. Always inspect the alignment report. Pausing freezes the counts, and ending a recording clears the live overlay.
@@ -111,7 +113,7 @@ The [alignment notes and field test](ALIGNMENT.md) explain the acceptance checks
 ## Scope and limits
 
 - Each file has an independent ARKit origin. Windows alignment is experimental and preserves gravity and scale. Tracking loss can introduce jumps that remain after correction. No georeferencing, automatic floor detection or validated building accuracy.
-- The capture view uses Core Image and a depth-aligned coverage overlay. Target rates are up to 20 preview frames/s and about four stored frames/s. The writer stops at 1 GB or 600,000 coverage cells. The desktop has a six-million-voxel limit. Increase spacing for large files.
+- The capture view shows the camera buffer directly with a depth-aligned coverage overlay. Target rates are 30 camera frames/s, about eight overlay updates/s and four stored frames/s. The writer stops at 1 GB or 600,000 coverage cells. The desktop has a six-million-voxel limit. Increase spacing for large files.
 - This format stores RGB sampled at depth resolution. It does not record full-resolution façade photographs. The 5 m software cutoff is an upper bound. Glass, reflective areas, distant façades and roofs may have large gaps. Photogrammetry is future work.
 - The Windows preview sorts points into depth bins and draws distant points first. Gaps may still reveal surfaces behind them. Where frames have little overlap, color correction is limited. Blending can soften edges within a voxel. Temporary point files live under the system temp folder during processing. A crash can leave these files behind.
 - Windows release and synthetic E57 round trip tested. Swift syntax and reference bytes checked on Windows. Xcode compilation, physical LiDAR capture, accuracy, and Archicad interoperability still require testing.
@@ -136,7 +138,9 @@ flutter test
 
 ### ARHSCAN2 format
 
-The eight-byte file signature is `ARHSCAN2`. Each frame uses the v1 calibration and pose header below, then two little-endian UInt32 fields for payload length and Adler-32 of the decoded pixel bytes. The payload is a self-contained raw DEFLATE stream (Apple Compression COMPRESSION_ZLIB or Python zlib with wbits −15). If compression saves no space, payload length equals 8 × width × height and the bytes are uncompressed. The decoder bounds the inflated length and verifies the checksum. An incomplete last frame can be skipped. A damaged complete block is an error.
+The eight-byte file signature is `ARHSCAN2`. Each frame uses the v1 calibration and pose header below, then two little-endian UInt32 fields for payload length and Adler-32 of the decoded pixel bytes. The payload is a self-contained raw DEFLATE stream (Apple Compression COMPRESSION_ZLIB or Python zlib with wbits −15). If compression saves no space, payload length equals 8 × width × height and the bytes are uncompressed. The decoder bounds the inflated length and verifies the checksum. An incomplete last frame can be skipped. A damaged complete block is an error on Windows. The iPhone skips that frame and warns.
+
+Recordings made before the pixel center correction have a principal point about half a depth pixel too high, which shifts points sideways by roughly 2–3 mm per meter of range. The file has no flag for this, so readers leave those recordings unchanged.
 
 Compact capture sets discarded pixels to eight zero bytes before compression. Its 10 mm history resets every 48 frames or when the previous frame reached 500,000 cells. The color reference grid uses rows and columns divisible by four. Both capture modes have the same decoded layout. V2 stores no separate mode flag.
 

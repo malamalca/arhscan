@@ -5,6 +5,8 @@ import 'capture_resources.dart';
 import 'main.dart';
 import 'scan_minimap.dart';
 
+const _library = MethodChannel('arhscan/library');
+
 class Capture extends StatefulWidget {
   const Capture({
     super.key,
@@ -358,7 +360,14 @@ class _CaptureState extends State<Capture> with WidgetsBindingObserver {
                               ),
                             ],
                           ),
-                        if (!live && !paused)
+                        if (state['cameraDenied'] == true)
+                          FilledButton.icon(
+                            onPressed: () =>
+                                _library.invokeMethod<void>('openSettings'),
+                            icon: const Icon(Icons.settings),
+                            label: const Text('Open Settings'),
+                          )
+                        else if (!live && !paused)
                           FilledButton.icon(
                             onPressed: waiting || !ok
                                 ? null

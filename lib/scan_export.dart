@@ -8,16 +8,46 @@ enum ExportFormat { e57, las, arhscan }
 
 const _le = Endian.little;
 
+// Leave room for iOS and for the app that receives the file.
+const _spare = 100000000;
+
+/// Estimate the export size from a sample of frames. Compact keeps more points
+/// just after its history resets every 48 frames, so avoid a step that shares a
+/// factor with 48.
+int estimateExport(File source, ExportFormat format, {bool compress = true}) {
+  final frames = countFrames(source);
+  int step = max(1, frames ~/ 24);
+  while (step > 1 && (step.isEven || step % 3 == 0)) {
+    step--;
+  }
+  int points = 0;
+  readScan(source, (_, _, _, _) => points++, step: step);
+  final sampled = (frames + step - 1) ~/ step;
+  // E57 packs millimeters into about 17 bits per axis, plus 24 bits of color.
+  final bytes = format == ExportFormat.las ? 26 : (compress ? 10 : 15);
+  return points * frames ~/ max(1, sampled) * bytes;
+}
+
 /// Run in a worker isolate, writing only to a new temporary file.
 bool exportCloud(
   File source,
   File destination,
   ExportFormat format, {
   bool compressE57 = true,
+  int? freeBytes,
   void Function(int)? onProgress,
 }) {
   if (format == ExportFormat.arhscan) {
     throw ArgumentError('Share the original recording directly.');
+  }
+  if (freeBytes != null) {
+    final size = estimateExport(source, format, compress: compressE57);
+    if (size + _spare > freeBytes) {
+      throw FormatException(
+        'Not enough storage. This ${format.name.toUpperCase()} export needs about '
+        '${_space(size + _spare)} and ${_space(freeBytes)} is free.',
+      );
+    }
   }
   destination.createSync(exclusive: true);
   final file = destination.openSync(mode: FileMode.write);
@@ -44,6 +74,10 @@ bool exportCloud(
     file.closeSync();
   }
 }
+
+String _space(int bytes) => bytes >= 1000000000
+    ? '${(bytes / 1e9).toStringAsFixed(1)} GB'
+    : '${(bytes / 1e6).ceil()} MB';
 
 abstract class _Writer {
   _Writer(this.file);
@@ -132,6 +166,8 @@ class _Pages {
   final RandomAccessFile file;
   final page = Uint8List(1024);
   final first = Uint8List(1024);
+  final _batch = Uint8List(64 * 1024); // One write per 64 pages.
+  int _batched = 0;
   int length = 0;
   int get physicalOffset => length + 4 * (length ~/ 1020);
 
@@ -148,7 +184,14 @@ class _Pages {
       crc = _table[(crc ^ bytes[i]) & 255] ^ (crc >> 8);
     }
     ByteData.sublistView(bytes).setUint32(1020, crc ^ 0xffffffff);
-    file.writeFromSync(bytes);
+    _batch.setAll(_batched, bytes);
+    _batched += bytes.length;
+    if (_batched == _batch.length) flush();
+  }
+
+  void flush() {
+    file.writeFromSync(_batch, 0, _batched);
+    _batched = 0;
   }
 
   void append(List<int> data) {
@@ -319,8 +362,10 @@ class _E57 extends _Writer {
       ..setUint64(56, sectionLength, _le)
       ..setUint64(64, 80, _le)
       ..setUint64(72, indexOffset, _le);
+    pages.flush();
     file.setPositionSync(0);
     pages.writePage(pages.first);
+    pages.flush();
   }
 
   String metadata() {

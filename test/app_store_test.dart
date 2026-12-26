@@ -58,6 +58,7 @@ void main() {
         contains('C617.1'),
         contains('NSPrivacyAccessedAPICategoryDiskSpace'),
         contains('85F4.1'),
+        contains('E174.1'),
       ),
     );
   });

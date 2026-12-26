@@ -69,6 +69,7 @@ struct LiveMarker {
 
 struct MarkerHistory {
     private var anchors: [Int: SIMD4<Float>] = [:]
+    private var rivals: [Int: (center: SIMD4<Float>, count: Int)] = [:]
     private(set) var counts: [Int: Int] = [:]
     private(set) var visible: [LiveMarker] = []
     private(set) var size = CGSize.zero
@@ -87,7 +88,19 @@ struct MarkerHistory {
                 hit.issue = "Duplicate ID"
             } else if let center = hit.center {
                 if let anchor = anchors[id], simd_distance(anchor, center) > 0.05 {
-                    hit.issue = "Check position"
+                    // One bad first reading must not block an ID for the whole scan.
+                    // Move to another position once more observations support it.
+                    var rival = rivals[id] ?? (center: center, count: 0)
+                    if simd_distance(rival.center, center) > 0.05 { rival = (center: center, count: 0) }
+                    rival.count += 1
+                    if rival.count > counts[id] ?? 0 {
+                        anchors[id] = rival.center
+                        counts[id] = rival.count
+                        rivals[id] = nil
+                    } else {
+                        rivals[id] = rival
+                        hit.issue = "Check position"
+                    }
                 } else {
                     anchors[id] = anchors[id] ?? center
                     counts[id, default: 0] += 1

@@ -1,7 +1,6 @@
 import ARKit
 import AVFoundation
 import Compression
-import CoreImage
 import Flutter
 import simd
 import UIKit
@@ -15,26 +14,89 @@ final class ScannerFactory: NSObject, FlutterPlatformViewFactory {
     }
 }
 
+// Show ARKit's camera buffer without copying it through the CPU. The sensor
+// image is landscape, so turn the layer clockwise for the portrait screen.
+private final class CameraView: UIView {
+    private let video = AVSampleBufferDisplayLayer()
+    private var format: CMVideoFormatDescription?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+        video.videoGravity = .resizeAspectFill
+        layer.addSublayer(video)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        video.bounds = CGRect(x: 0, y: 0, width: bounds.height, height: bounds.width)
+        video.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        video.setAffineTransform(CGAffineTransform(rotationAngle: .pi / 2))
+        CATransaction.commit()
+    }
+
+    func show(_ image: CVPixelBuffer, at time: Double) {
+        if video.status == .failed { video.flush() }
+        guard video.isReadyForMoreMediaData else { return }
+        if format.map({ !CMVideoFormatDescriptionMatchesImageBuffer($0, imageBuffer: image) }) ?? true {
+            format = nil
+            CMVideoFormatDescriptionCreateForImageBuffer(
+                allocator: kCFAllocatorDefault, imageBuffer: image, formatDescriptionOut: &format)
+        }
+        guard let format = format else { return }
+        var timing = CMSampleTimingInfo(
+            duration: .invalid,
+            presentationTimeStamp: CMTime(seconds: time, preferredTimescale: 1_000_000),
+            decodeTimeStamp: .invalid)
+        var created: CMSampleBuffer?
+        CMSampleBufferCreateReadyWithImageBuffer(
+            allocator: kCFAllocatorDefault, imageBuffer: image, formatDescription: format,
+            sampleTiming: &timing, sampleBufferOut: &created)
+        guard let sample = created else { return }
+        if let list = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true),
+           CFArrayGetCount(list) > 0 {
+            let flags = unsafeBitCast(CFArrayGetValueAtIndex(list, 0), to: CFMutableDictionary.self)
+            CFDictionarySetValue(
+                flags,
+                Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+        }
+        video.enqueue(sample)
+    }
+
+    func clear() { video.flushAndRemoveImage() }
+}
+
 // One session per platform view. UI and session callbacks arrive on main.
 // Only one ARFrame at a time may be retained by the processing queue.
 final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
     private let root: UIView
-    private let photo = UIImageView()
+    private let camera = CameraView()
     private let tint = UIImageView()
     private let markerOverlay = MarkerOverlay()
     private let session = ARSession()
     private let channel: FlutterMethodChannel
     private let worker = DispatchQueue(label: "arhscan.capture", qos: .userInitiated)
     private let capture = Recording()
-    private let context = CIContext(options: [.cacheIntermediates: false])
     private var processing = false
     private var lastPreview = -1.0
+    private var lastWork = -1.0
+    // Remember tracking trouble on frames that never reach the worker.
+    private var lost = false
+    private var relocalizing = false
+    private var thermal = ProcessInfo.ThermalState.nominal
+    private var criticalSince: Double?
+    private var denied = false
     private var running = false
     private var closed = false
     private var tracking = false
     private var hint = "Waiting for camera permission…"
     private var lastGood = -1.0
     private var ownsBatteryMonitoring = false
+    private var previousIdleTimerDisabled: Bool?
 
     init(_ bounds: CGRect, _ id: Int64, _ messenger: FlutterBinaryMessenger) {
         root = UIView(frame: bounds)
@@ -45,13 +107,13 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
             ownsBatteryMonitoring = true
         }
         root.backgroundColor = .black
-        for layer in [photo, tint] {
+        for layer in [camera, tint] {
             layer.frame = root.bounds
             layer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            layer.contentMode = .scaleAspectFill
             layer.clipsToBounds = true
             root.addSubview(layer)
         }
+        tint.contentMode = .scaleAspectFill
         markerOverlay.frame = root.bounds
         markerOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         markerOverlay.isOpaque = false
@@ -74,7 +136,10 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 if granted { self.begin() }
-                else { self.hint = "Allow Camera in Settings, then reopen LidarScan." }
+                else {
+                    self.denied = true
+                    self.hint = "Allow Camera in Settings, then reopen LidarScan."
+                }
             }
         }
     }
@@ -84,6 +149,15 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
         let config = ARWorldTrackingConfiguration()
         config.frameSemantics.insert(.sceneDepth)
         config.worldAlignment = .gravity
+        // About four frames are stored per second. Prefer 30 fps to 60 for less heat.
+        let standard = config.videoFormat
+        if let format = ARWorldTrackingConfiguration.supportedVideoFormats.first(where: {
+            $0.framesPerSecond == 30 && $0.imageResolution == standard.imageResolution
+                && $0.captureDeviceType == standard.captureDeviceType
+        }) { config.videoFormat = format }
+        // Preview, recording and pause all use the live camera without touch input.
+        previousIdleTimerDisabled = UIApplication.shared.isIdleTimerDisabled
+        UIApplication.shared.isIdleTimerDisabled = true
         session.run(config, options: [.resetTracking, .removeExistingAnchors])
         running = true
         tracking = false
@@ -97,6 +171,10 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
     private func endSession() {
         guard !closed else { return }
         closed = true
+        if let previous = previousIdleTimerDisabled {
+            UIApplication.shared.isIdleTimerDisabled = previous
+            previousIdleTimerDisabled = nil
+        }
         if ownsBatteryMonitoring {
             UIDevice.current.isBatteryMonitoringEnabled = false
             ownsBatteryMonitoring = false
@@ -105,7 +183,7 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
         running = false
         session.delegate = nil
         session.pause()
-        photo.image = nil
+        camera.clear()
         tint.image = nil
         markerOverlay.show([], size: .zero)
     }
@@ -126,9 +204,8 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
     }
     func view() -> UIView { root }
     deinit {
-        if ownsBatteryMonitoring { UIDevice.current.isBatteryMonitoringEnabled = false }
         NotificationCenter.default.removeObserver(self)
-        session.pause()
+        endSession()
         channel.setMethodCallHandler(nil)
         worker.async { [capture] in if capture.active { capture.finish(nil) } }
     }
@@ -140,14 +217,21 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
         let battery = UIDevice.current.batteryLevel
         let state = UIDevice.current.batteryState
         let charging = state == .charging || state == .full
-        let thermal: String
-        switch ProcessInfo.processInfo.thermalState {
-        case .nominal: thermal = "nominal"
-        case .fair: thermal = "fair"
-        case .serious: thermal = "serious"
-        case .critical: thermal = "critical"
-        @unknown default: thermal = "unknown"
+        let denied = self.denied
+        thermal = ProcessInfo.processInfo.thermalState
+        let heat: String
+        switch thermal {
+        case .nominal: heat = "nominal"
+        case .fair: heat = "fair"
+        case .serious: heat = "serious"
+        case .critical: heat = "critical"
+        @unknown default: heat = "unknown"
         }
+        // Save before iOS stops the camera or the phone shuts down.
+        let now = CACurrentMediaTime()
+        if thermal != .critical { criticalSince = nil }
+        else if criticalSince == nil { criticalSince = now }
+        let overheated = criticalSince.map { now - $0 >= 20 } ?? false
         worker.async { [capture] in
             let r = capture
             switch action {
@@ -160,18 +244,20 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
             case "close" where r.active: r.finish(nil)
             default: break
             }
+            if overheated && r.active {
+                r.finish("Critical heat. Recording stopped. Let the phone cool before scanning again.")
+            }
             var status = r.status(ok, guidance)
             if battery >= 0 { status["battery"] = Int((battery * 100).rounded()) }
             status["charging"] = charging
-            status["thermal"] = thermal
+            status["thermal"] = heat
+            status["cameraDenied"] = denied
             DispatchQueue.main.async { [status] in reply(status) }
         }
     }
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
-        guard !closed, running, !processing, frame.timestamp - lastPreview >= 1.0/20 else { return }
-        lastPreview = frame.timestamp
-        var recovering = false
+        guard !closed, running else { return }
         switch frame.camera.trackingState {
         case .normal:
             tracking = frame.sceneDepth?.confidenceMap != nil
@@ -181,7 +267,7 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
             hint = "Moving too fast. Hold the phone steady."
         case .limited(.relocalizing):
             tracking = false
-            recovering = true
+            relocalizing = true
             hint = "Tracking lost. Return to a familiar corner and hold still."
         case .limited(.insufficientFeatures):
             tracking = false
@@ -193,23 +279,30 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
             tracking = false
             hint = "Tracking limited. Return to a detailed area."
         }
-        if tracking { lastGood = CACurrentMediaTime() }
-        let usable = tracking
+        if tracking { lastGood = CACurrentMediaTime() } else { lost = true }
+        let t = frame.timestamp
+        let hot = thermal == .serious || thermal == .critical
+        if t - lastPreview >= (hot ? 1.0/18 : 1.0/35) {
+            lastPreview = t
+            camera.show(frame.capturedImage, at: t)
+        }
+        // Keyframes are at least 0.24 s apart. One overlay pass fits between them
+        // unless the phone is hot.
+        guard !processing, t - lastWork >= (hot ? 0.24 : 0.12) else { return }
+        lastWork = t
+        let usable = tracking, interrupted = lost, relocalized = relocalizing
+        lost = false
+        relocalizing = false
         processing = true
-        worker.async { [weak self, relocalizing = recovering] in
-            guard let self = self else { return }
+        // The worker must not own the view, or UIKit could be released off main.
+        worker.async { [weak self, capture] in
             autoreleasepool {
-                let input = CIImage(cvPixelBuffer: frame.capturedImage)
-                let s = min(1.0, 1152.0/input.extent.width)
-                let preview = input.transformed(by: CGAffineTransform(scaleX: s, y: s))
-                let image = self.context.createCGImage(preview, from: preview.extent)
-                if !usable { self.capture.trackingLost(relocalizing: relocalizing) }
-                let mask = usable ? self.capture.consume(frame) : nil
-                let hits = self.capture.mode == "recording" ? self.capture.markers.visible : []
-                let sensor = self.capture.markers.size
-                DispatchQueue.main.async {
-                    guard !self.closed else { return }
-                    if let image = image { self.photo.image = UIImage(cgImage: image, scale: 1, orientation: .right) }
+                if interrupted { capture.trackingLost(relocalizing: relocalized) }
+                let mask = usable ? capture.consume(frame) : nil
+                let hits = capture.mode == "recording" ? capture.markers.visible : []
+                let sensor = capture.markers.size
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, !self.closed else { return }
                     self.tint.image = mask.map { UIImage(cgImage: $0, scale: 1, orientation: .right) }
                     self.markerOverlay.show(hits, size: sensor)
                     self.processing = false
@@ -251,6 +344,14 @@ enum ScanFormat {
             for byte in src { a += UInt64(byte); b += a }
         }
         return UInt32((b % 65521) << 16 | (a % 65521))
+    }
+
+    // Depth pixel u covers image columns u*s to (u+1)*s, so its center lies at
+    // (u+0.5)*s. Shift the principal point to let readers use integer u and v.
+    static func intrinsics(_ k: simd_float3x3, imageWidth: Int, imageHeight: Int,
+                           width: Int, height: Int) -> SIMD4<Float> {
+        let sx = Float(width)/Float(imageWidth), sy = Float(height)/Float(imageHeight)
+        return SIMD4<Float>(k[0][0]*sx, k[1][1]*sy, k[2][0]*sx - 0.5, k[2][1]*sy - 0.5)
     }
 
     static func header(_ width: Int, _ height: Int, _ timestamp: Double,
@@ -516,8 +617,7 @@ private final class Recording {
             diskCheck = now
             bytesAtCheck = bytes
             let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
-            let values = try? folder?.resourceValues(forKeys: [.volumeAvailableCapacityKey])
-            freeAtCheck = values?.volumeAvailableCapacity
+            freeAtCheck = folder.flatMap { DeviceStorage.available(at: $0) }
         }
         guard let free = freeAtCheck, free >= 0 else { return nil }
         return max(0, free - (bytes - bytesAtCheck))
@@ -576,6 +676,10 @@ private final class Recording {
     func start(compact: Bool) {
         reset()
         self.compact = compact
+        if let free = availableBytes(), free < 2 * DeviceStorage.reserve {
+            problem = "Not enough free storage. Free up space before recording."
+            return
+        }
         do {
             let docs = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
                                                      appropriateFor: nil, create: true)
@@ -624,8 +728,8 @@ private final class Recording {
         let write = mode == "recording" && (lastKey < 0 || t-lastKey >= 0.24)
         let iw = CVPixelBufferGetWidthOfPlane(camera, 0), ih = CVPixelBufferGetHeightOfPlane(camera, 0)
         let k = frame.camera.intrinsics
-        let sx = Float(w)/Float(iw), sy = Float(h)/Float(ih)
-        let fx = k[0][0]*sx, fy = k[1][1]*sy, cx = k[2][0]*sx, cy = k[2][1]*sy
+        let lens = ScanFormat.intrinsics(k, imageWidth: iw, imageHeight: ih, width: w, height: h)
+        let fx = lens.x, fy = lens.y, cx = lens.z, cy = lens.w
         let pose = frame.camera.transform
         coverage.minimap.locate(pose)
         for buffer in [map, confidence, camera] { CVPixelBufferLockBaseAddress(buffer, .readOnly) }
@@ -641,28 +745,30 @@ private final class Recording {
             luma: yp, imageWidth: iw, imageHeight: ih, stride: ys,
             width: w, height: h, depth: dp, depthStride: ds,
             confidence: qp, confidenceStride: qs,
-            intrinsics: SIMD4<Float>(fx,fy,cx,cy), pose: pose) : []
+            intrinsics: lens, pose: pose) : []
         let markerPixels = compact ? LiveMarker.keepMask(hits, width: w, height: h) : []
-        var mask = Data(count: w*h*4)
+        // The overlay uses every second pixel. Between keyframes skip the others.
+        let step = write ? 1 : 2, mw = (w+1)/2, mh = (h+1)/2
+        var mask = Data(count: mw*mh*4)
         var pixels = Data(count: write ? w*h*8 : 0)
         if write && compact { filter.begin(count) }
         if write { coverage.begin(pose.columns.3) }
         var valid = 0
         mask.withUnsafeMutableBytes { (out: UnsafeMutableRawBufferPointer) in
             pixels.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in
-                for v in 0..<h {
+                for v in stride(from: 0, to: h, by: step) {
                     let depths = dp.advanced(by: v*ds).assumingMemoryBound(to: Float.self)
                     let quality = qp.advanced(by: v*qs).assumingMemoryBound(to: UInt8.self)
                     let iy = (2*v+1)*ih/(2*h)
                     let luma = yp.advanced(by: iy*ys).assumingMemoryBound(to: UInt8.self)
                     let chroma = uvp.advanced(by: (iy/2)*us).assumingMemoryBound(to: UInt8.self)
-                    for u in 0..<w {
+                    for u in stride(from: 0, to: w, by: step) {
                         let d = depths[u], q = quality[u], i = v*w+u
                         let usable = q >= 1 && q <= 2 && d >= 0.25 && d <= 5
                         // Stipple gaps instead of flooding the camera view with red.
                         // Lossless still writes the original invalid samples below.
-                        if !usable && (u + v) % 4 == 0 {
-                            let j = i*4
+                        let shown = (u | v) & 1 == 0, j = ((v/2)*mw + u/2)*4
+                        if shown && !usable && (u/2 + v/2) % 4 == 0 {
                             out[j] = 100; out[j+1] = 30; out[j+2] = 40; out[j+3] = 106
                         }
                         let keepMarker = !markerPixels.isEmpty && markerPixels[i]
@@ -673,17 +779,18 @@ private final class Recording {
                             let ix = (2*u+1)*iw/(2*w)
                             let yy = Int(luma[ix]), cb = Int(chroma[ix & ~1])-128
                             let cr = Int(chroma[(ix & ~1)+1])-128
-                            let j = i*8
-                            raw.storeBytes(of: d, toByteOffset: j, as: Float.self)
-                            raw[j+4] = q
-                            raw[j+5] = UInt8(clamping: yy + ((359*cr)>>8))
-                            raw[j+6] = UInt8(clamping: yy - ((88*cb + 183*cr)>>8))
-                            raw[j+7] = UInt8(clamping: yy + ((454*cb)>>8))
+                            let p = i*8
+                            raw.storeBytes(of: d, toByteOffset: p, as: Float.self)
+                            raw[p+4] = q
+                            raw[p+5] = UInt8(clamping: yy + ((359*cr)>>8))
+                            raw[p+6] = UInt8(clamping: yy - ((88*cb + 183*cr)>>8))
+                            raw[p+7] = UInt8(clamping: yy + ((454*cb)>>8))
                         }
                         guard usable else { continue }
                         valid += 1
-                        let j = i*4
-                        switch coverage.sample(world, quality: q, write: write) {
+                        let level = coverage.sample(world, quality: q, write: write)
+                        guard shown else { continue }
+                        switch level {
                         case .unseen: break
                         case .multiAngle:
                             out[j] = 9; out[j+1] = 106; out[j+2] = 76; out[j+3] = 110
@@ -698,7 +805,7 @@ private final class Recording {
         }
         if write {
             do {
-                var record = ScanFormat.header(w, h, t, SIMD4<Float>(fx,fy,cx,cy), pose)
+                var record = ScanFormat.header(w, h, t, lens, pose)
                 record.append(ScanFormat.block(pixels))
                 try stream?.write(contentsOf: record)
                 markers.record(hits, width: w, height: h)
@@ -709,12 +816,14 @@ private final class Recording {
                 if count % 20 == 0 { try stream?.synchronize() }
                 if bytes >= Self.byteLimit || coverage.count >= ScanCoverage.limit {
                     finish("Scan saved at the size limit. Start another scan for the next area.")
+                } else if let free = availableBytes(), free < DeviceStorage.reserve {
+                    finish("Storage is almost full. The scan was saved. Free up space before continuing.")
                 }
             } catch { finish("Write stopped. \(error.localizedDescription)") }
         }
         guard let provider = CGDataProvider(data: mask as CFData) else { return nil }
-        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32,
-            bytesPerRow: w*4, space: CGColorSpaceCreateDeviceRGB(),
+        return CGImage(width: mw, height: mh, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: mw*4, space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
             provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
     }

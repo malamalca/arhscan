@@ -7,10 +7,15 @@ const _damaged = FormatException('The recording contains a damaged frame.');
 typedef PointSink = void Function(double x, double y, double z, int sample);
 
 /// Stream valid Z-up points in meters. The sample packs confidence, R, G, B.
+///
+/// Skip a damaged frame if its declared length still leads to the next one. Stop
+/// at a damaged header. Either way [partial] tells the caller to warn. Decode
+/// only every [step]th frame for an overview. The frame count includes the rest.
 ({int frames, bool partial}) readScan(
   File file,
   PointSink add, {
   void Function(int percent)? onProgress,
+  int step = 1,
 }) {
   final input = file.openSync();
   try {
@@ -22,8 +27,8 @@ typedef PointSink = void Function(double x, double y, double z, int sample);
       );
     }
     final v2 = magic == 'ARHSCAN2';
-    int frames = 0, percent = 0;
-    bool partial = false;
+    int index = 0, frames = 0, decoded = 0, percent = 0;
+    bool partial = false, damaged = false;
     while (input.positionSync() < length) {
       final header = input.readSync(v2 ? 104 : 96);
       if (header.length != (v2 ? 104 : 96)) {
@@ -37,32 +42,72 @@ typedef PointSink = void Function(double x, double y, double z, int sample);
           height < 1 ||
           height > 1024 ||
           !data.getFloat64(8, _le).isFinite) {
-        throw _damaged;
+        damaged = true;
+        break;
       }
       final expected = width * height * 8;
       final size = v2 ? data.getUint32(96, _le) : expected;
-      if (size == 0 || size > expected) throw _damaged;
-      var pixels = input.readSync(size);
-      if (pixels.length < size) {
+      if (size == 0 || size > expected) {
+        damaged = true;
+        break;
+      }
+      final end = input.positionSync() + size;
+      if (end > length) {
         partial = true;
         break;
       }
-      if (v2) {
-        if (size < expected) pixels = _inflate(pixels, expected);
-        if (_checksum(pixels) != data.getUint32(100, _le)) throw _damaged;
+      if (index++ % step != 0) {
+        input.setPositionSync(end);
+        frames++;
+      } else {
+        try {
+          var pixels = input.readSync(size);
+          if (v2) {
+            if (size < expected) pixels = _inflate(pixels, expected);
+            if (_checksum(pixels) != data.getUint32(100, _le)) throw _damaged;
+          }
+          _project(add, data, width, height, ByteData.sublistView(pixels));
+          frames++;
+          decoded++;
+        } on FormatException {
+          damaged = true;
+        }
       }
-      _project(add, data, width, height, ByteData.sublistView(pixels));
-      frames++;
       final next = input.positionSync() * 100 ~/ length;
       if (next != percent) {
         percent = next;
         onProgress?.call(percent);
       }
     }
-    if (frames == 0) {
+    if (decoded == 0) {
+      if (damaged) throw _damaged;
       throw const FormatException('No complete frames in this recording.');
     }
-    return (frames: frames, partial: partial);
+    return (frames: frames, partial: partial || damaged);
+  } finally {
+    input.closeSync();
+  }
+}
+
+/// Count frames from their headers alone, without reading any pixels.
+int countFrames(File file) {
+  final input = file.openSync();
+  try {
+    final length = input.lengthSync();
+    final v2 = String.fromCharCodes(input.readSync(8)) == 'ARHSCAN2';
+    final size = v2 ? 104 : 96;
+    int frames = 0, position = 8;
+    while (position + size <= length) {
+      input.setPositionSync(position);
+      final data = ByteData.sublistView(input.readSync(size));
+      final width = data.getUint32(0, _le), height = data.getUint32(4, _le);
+      if (width < 1 || width > 1024 || height < 1 || height > 1024) break;
+      final pixels = v2 ? data.getUint32(96, _le) : width * height * 8;
+      if (pixels == 0 || pixels > width * height * 8) break;
+      position += size + pixels;
+      if (position <= length) frames++;
+    }
+    return frames;
   } finally {
     input.closeSync();
   }

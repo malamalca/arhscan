@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -116,9 +117,16 @@ void main() {
       final files = <File>[];
       final signatures = <String>[];
       final compressed = <bool>[];
+      final awake = <Object?>[];
+      var free = 1000000;
       await startHome(tester, (call) async {
         if (call.method == 'list') return [scan];
         if (call.method == 'previewPath') return source.path;
+        if (call.method == 'freeSpace') return free;
+        if (call.method == 'keepAwake') {
+          awake.add(call.arguments);
+          return null;
+        }
         expect(call.method, 'share');
         final file = File(call.arguments['exportPath'] as String);
         final bytes = file.readAsBytesSync();
@@ -132,11 +140,7 @@ void main() {
       await tap(tester, find.text('Saved Scans'));
       await tap(tester, find.byIcon(Icons.ios_share));
       expect(find.textContaining('1 mm precision'), findsOneWidget);
-      for (final label in ['E57', 'E57', 'LAS']) {
-        if (files.length == 1) {
-          await tap(tester, find.text('Compress E57'));
-          expect(find.textContaining('Full precision'), findsOneWidget);
-        }
+      Future<void> convert(String label) async {
         await tester.tap(find.text(label));
         await tester.pump();
         for (
@@ -149,6 +153,21 @@ void main() {
           );
           await tester.pump();
         }
+      }
+
+      await convert('LAS');
+      expect(find.textContaining('Not enough storage'), findsOneWidget);
+      expect(files, isEmpty);
+      expect(awake, [true, false]);
+      free = 1000000000;
+      for (final label in ['E57', 'E57', 'LAS']) {
+        if (files.length == 1) {
+          await tap(tester, find.text('Compress E57'));
+          expect(find.textContaining('Full precision'), findsOneWidget);
+        }
+        await convert(label);
+        expect(find.textContaining('Not enough storage'), findsNothing);
+        expect(awake.last, false);
         expect(find.text('Export scan'), findsOneWidget);
         expect(files.last.path, endsWith('.${label.toLowerCase()}'));
         expect(files.last.parent.existsSync(), isFalse);
@@ -218,6 +237,64 @@ void main() {
       expect(find.textContaining('No saved scans'), findsOneWidget);
     },
   );
+
+  testWidgets('Refreshing keeps the scan list on screen', (tester) async {
+    Completer<List<Object?>>? pending;
+    await startHome(tester, (call) async {
+      if (pending != null) return pending.future;
+      return [scan];
+    });
+    await tap(tester, find.text('Saved Scans'));
+    pending = Completer();
+    await tester.tap(find.byTooltip('Refresh'));
+    await tester.pump();
+    expect(find.text(scan['name'] as String), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    pending.complete([]);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('No saved scans'), findsOneWidget);
+  });
+
+  testWidgets('Denied camera access offers iPhone Settings', (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final calls = <String>[];
+    MethodChannel? camera;
+    messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+      call,
+    ) async {
+      if (call.method == 'create') {
+        camera = MethodChannel('arhscan/camera/${call.arguments['id']}');
+        messenger.setMockMethodCallHandler(
+          camera!,
+          (_) async => <String, dynamic>{
+            'mode': 'ready',
+            'tracking': false,
+            'cameraDenied': true,
+            'hint': 'Allow Camera in Settings, then reopen LidarScan.',
+          },
+        );
+      }
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+      messenger.setMockMethodCallHandler(camera!, null);
+    });
+    await startHome(tester, (call) async {
+      calls.add(call.method);
+      return null;
+    });
+    await tester.tap(find.text('New Scan'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    expect(find.text('Start scan'), findsNothing);
+    await tester.tap(find.text('Open Settings'));
+    await tester.pump();
+    expect(calls, ['openSettings']);
+    await tester.tap(find.byTooltip('Close camera'));
+    await tester.pumpAndSettle();
+    expect(find.text('New Scan'), findsOneWidget);
+  });
 
   testWidgets(
     'Mock LiDAR: tracking gates recording and resume, stop preserves share and new scan',

@@ -4,6 +4,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:arhscan/scan_preview.dart';
+import 'package:arhscan/scan_reader.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'scan_fixture.dart';
@@ -88,6 +89,40 @@ void main() {
       }
     },
   );
+
+  test('Skip damaged frames, stop at a damaged header and always warn', () {
+    final frame = v1.sublist(8);
+    final block = compressedScan.sublist(8);
+    final broken = block.toList()..[100] ^= 1; // Checksum of the pixels.
+    file.writeAsBytesSync([...compressedScan, ...broken, ...block]);
+    var cloud = readPreview(file);
+    expect((cloud.frames, cloud.partial, cloud.count), (2, true, 2));
+
+    file.writeAsBytesSync([...v1, ...frame.toList()..[0] = 0, ...frame]);
+    cloud = readPreview(file);
+    expect((cloud.frames, cloud.partial, cloud.count), (1, true, 2));
+  });
+
+  test('Long scans sample frames but report every frame and the end', () {
+    final block = Uint8List.fromList(compressedScan.sublist(8));
+    final bytes = BytesBuilder()..add(compressedScan);
+    for (int i = 1; i < 2400; i++) {
+      bytes.add(block);
+    }
+    ByteData.sublistView(block).setFloat32(80, 21, Endian.little);
+    for (int i = 0; i < 4; i++) {
+      bytes.add(block);
+    }
+    file.writeAsBytesSync(bytes.toBytes());
+    expect(countFrames(file), 2404);
+    final cloud = readPreview(file);
+    expect((cloud.frames, cloud.partial), (2404, false));
+    expect(cloud.high.first - cloud.low.first, 20);
+    // A frame that is skipped must still be complete.
+    file.writeAsBytesSync([...bytes.toBytes(), ...block.take(110)]);
+    expect(countFrames(file), 2404);
+    expect(readPreview(file).partial, isTrue);
+  });
 
   test('Large scans retain late frames within the preview budget', () {
     final frame = ByteData(96 + 512 * 512 * 8);

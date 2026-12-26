@@ -131,7 +131,9 @@ class _SavedScansState extends State<SavedScans> {
       child: FutureBuilder<List<Map>>(
         future: scans,
         builder: (context, snapshot) {
-          if (snapshot.connectionState != ConnectionState.done) {
+          // Keep the list and its scroll position during a refresh.
+          if (snapshot.connectionState != ConnectionState.done &&
+              !snapshot.hasData) {
             return const Center(child: CircularProgressIndicator());
           }
           if (snapshot.hasError) {

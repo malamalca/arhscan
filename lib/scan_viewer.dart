@@ -148,7 +148,7 @@ class _ScanViewerState extends State<ScanViewer> {
                     const Padding(
                       padding: EdgeInsets.all(8),
                       child: Text(
-                        'Incomplete last frame skipped.',
+                        'Damaged or incomplete frames skipped.',
                         style: TextStyle(color: Colors.amber),
                       ),
                     ),

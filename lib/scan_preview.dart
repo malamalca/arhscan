@@ -8,9 +8,16 @@ import 'scan_reader.dart';
 const _le = Endian.little;
 
 /// Read one frame at a time in a worker isolate. Never modify the recording.
+/// Neighboring frames overlap heavily, so decode at most every fourth frame of a
+/// long scan. That leaves about one second between the frames used.
 Cloud readPreview(File file, {void Function(int percent)? onProgress}) {
   final grid = _Grid();
-  final scan = readScan(file, grid.add, onProgress: onProgress);
+  final scan = readScan(
+    file,
+    grid.add,
+    onProgress: onProgress,
+    step: (countFrames(file) ~/ 500).clamp(1, 4),
+  );
   return grid.cloud(scan.frames, scan.partial);
 }
 
