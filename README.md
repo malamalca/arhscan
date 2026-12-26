@@ -24,7 +24,9 @@ The centered home menu opens with the camera off. **New Scan** opens the camera 
 
 The phone reads the file locally, keeps medium and high confidence samples from 0.25–5 m and displays up to 80,000 points. A warning appears if the last frame is incomplete. Go back to stop loading or choose another recording. Tap the trash icon and confirm **Delete** to permanently remove that recording from the phone. Copies you already shared are unaffected.
 
-Tap the **Export** icon beside the filename or in the 3D viewer. Choose **E57** or **LAS** for a colored, Z-up point cloud in meters. Both include all usable samples from complete frames, including repeat observations, with the original RGB colors. LAS uses millimeter precision. Choose **ARHSCAN** to keep the original recording for further processing. Use the iOS share sheet to save the file or send it to another app.
+Tap the **Export** icon beside the filename or in the 3D viewer. Choose **E57** or **LAS** for a colored, Z-up point cloud in meters. Both include all usable samples from complete frames, including repeat observations, with the original RGB colors. Choose **ARHSCAN** to keep the original recording for further processing. Use the iOS share sheet to save the file or send it to another app.
+
+**Compress E57** is on by default. It rounds each coordinate to the nearest millimeter and packs the values into a standard `.e57` file. No unzipping is required. Turn the switch off before tapping **E57** to export floating-point coordinates instead. LAS always uses millimeter precision.
 
 ## Scanning quality assistant
 

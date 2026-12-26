@@ -13,6 +13,7 @@ bool exportCloud(
   File source,
   File destination,
   ExportFormat format, {
+  bool compressE57 = true,
   void Function(int)? onProgress,
 }) {
   if (format == ExportFormat.arhscan) {
@@ -21,8 +22,19 @@ bool exportCloud(
   destination.createSync(exclusive: true);
   final file = destination.openSync(mode: FileMode.write);
   try {
-    final _Writer writer = format == ExportFormat.las ? _Las(file) : _E57(file);
-    final scan = readScan(source, writer.add, onProgress: onProgress);
+    final _Writer writer;
+    var progress = onProgress;
+    if (format == ExportFormat.las) {
+      writer = _Las(file);
+    } else {
+      final e57 = _E57(file);
+      if (compressE57) {
+        e57.measure(source, (p) => onProgress?.call(p ~/ 2));
+        progress = (p) => onProgress?.call(50 + p ~/ 2);
+      }
+      writer = e57;
+    }
+    final scan = readScan(source, writer.add, onProgress: progress);
     if (writer.count == 0) {
       throw const FormatException('No usable depth points in this recording.');
     }
@@ -155,7 +167,20 @@ class _Pages {
   }
 }
 
-// One unstructured scan, with six byte-aligned streams per data packet.
+// E57 ScaledInteger stores an unsigned distance from the axis minimum.
+// Use a one-bit stream even on constant axes for reader interoperability.
+class _Axis {
+  _Axis(this.origin, int end) : span = max(1, end - origin);
+  final int origin, span;
+  int get bits => span.bitLength;
+
+  String prototype(String name) =>
+      '<$name type="ScaledInteger" minimum="0" maximum="$span" '
+      'scale="0.001" offset="${origin / 1000}">0</$name>';
+}
+
+// Each full packet contains a multiple of eight points so no partial bits
+// carry over to the next packet. Only the last packet needs stream padding.
 class _E57 extends _Writer {
   _E57(super.file) : pages = _Pages(file) {
     pages.append(Uint8List(80)); // File and compressed vector headers.
@@ -164,47 +189,102 @@ class _E57 extends _Writer {
   static const _capacity = 4096;
   final positions = ByteData(12 * _capacity);
   final colors = Uint8List(3 * _capacity);
+  List<_Axis>? axes;
+  int measured = 0;
   int used = 0;
+
+  // The field widths apply to the entire scan. Make a streaming bounds pass
+  // before encoding so memory use stays independent of the point count.
+  void measure(File source, void Function(int) progress) {
+    readScan(source, (x, y, z, _) {
+      updateBounds(0, x);
+      updateBounds(1, y);
+      updateBounds(2, z);
+      measured++;
+    }, onProgress: progress);
+    if (measured == 0) {
+      throw const FormatException('No usable depth points in this recording.');
+    }
+    axes = List.generate(3, (i) {
+      final first = (low[i] * 1000).round(), last = (high[i] * 1000).round();
+      low[i] = first / 1000;
+      high[i] = last / 1000;
+      return _Axis(first, last);
+    });
+  }
 
   @override
   void add(double x, double y, double z, int sample) {
     for (int i = 0; i < 3; i++) {
       final offset = i * _capacity + used;
-      positions.setFloat32(
-        offset * 4,
-        i == 0
-            ? x
-            : i == 1
-            ? y
-            : z,
-        _le,
-      );
-      updateBounds(i, positions.getFloat32(offset * 4, _le));
+      final value = i == 0
+          ? x
+          : i == 1
+          ? y
+          : z;
+      final axis = axes?[i];
+      if (axis == null) {
+        positions.setFloat32(offset * 4, value, _le);
+        updateBounds(i, positions.getFloat32(offset * 4, _le));
+      } else {
+        final delta = (value * 1000).round() - axis.origin;
+        if (delta < 0 || delta > axis.span) throw _changed;
+        positions.setUint32(offset * 4, delta, _le);
+      }
       colors[offset] = sample >> (16 - 8 * i);
     }
     count++;
     if (++used == _capacity) flush();
   }
 
+  static const _changed = FormatException(
+    'Recording changed during export. Try again.',
+  );
+
+  int streamSize(int axis) => (used * (axes?[axis].bits ?? 32) + 7) ~/ 8;
+
+  void writeAxis(Uint8List bytes, int start, int i) {
+    final axis = axes?[i];
+    final base = i * _capacity * 4;
+    if (axis == null) {
+      bytes.setRange(
+        start,
+        start + used * 4,
+        positions.buffer.asUint8List(),
+        base,
+      );
+      return;
+    }
+    // Pack the least significant bits first, as required by E57.
+    int buffer = 0, pending = 0;
+    for (int j = 0; j < used; j++) {
+      buffer |= positions.getUint32(base + j * 4, _le) << pending;
+      pending += axis.bits;
+      while (pending >= 8) {
+        bytes[start++] = buffer & 255;
+        buffer >>= 8;
+        pending -= 8;
+      }
+    }
+    if (pending > 0) bytes[start] = buffer;
+  }
+
   void flush() {
     if (used == 0) return;
-    final length = (18 + used * 15 + 3) & ~3;
+    final colorStart = 18 + streamSize(0) + streamSize(1) + streamSize(2);
+    final length = (colorStart + used * 3 + 3) & ~3;
     final packet = ByteData(length)
       ..setUint8(0, 1)
       ..setUint16(2, length - 1, _le)
       ..setUint16(4, 6, _le);
     final bytes = packet.buffer.asUint8List();
+    int xyz = 18;
     for (int i = 0; i < 3; i++) {
-      packet.setUint16(6 + 2 * i, used * 4, _le);
+      packet.setUint16(6 + 2 * i, streamSize(i), _le);
       packet.setUint16(12 + 2 * i, used, _le);
-      final xyz = 18 + i * used * 4;
-      final rgb = 18 + (12 + i) * used;
-      bytes.setRange(
-        xyz,
-        xyz + used * 4,
-        positions.buffer.asUint8List(),
-        i * _capacity * 4,
-      );
+      writeAxis(bytes, xyz, i);
+      xyz += streamSize(i);
+      final rgb = colorStart + i * used;
       bytes.setRange(rgb, rgb + used, colors, i * _capacity);
     }
     pages.append(bytes);
@@ -213,6 +293,7 @@ class _E57 extends _Writer {
 
   @override
   void finish() {
+    if (axes != null && measured != count) throw _changed;
     flush();
     final indexOffset = pages.physicalOffset;
     final index = ByteData(32)
@@ -222,7 +303,7 @@ class _E57 extends _Writer {
     pages.append(index.buffer.asUint8List());
     final sectionLength = pages.length - 48;
     final xmlOffset = pages.physicalOffset;
-    final xml = metadata().codeUnits;
+    final xml = metadata().replaceAll(RegExp(r'\n +'), '\n').codeUnits;
     pages.append(xml);
     pages.append(Uint8List((1020 - pages.length % 1020) % 1020));
 
@@ -244,9 +325,15 @@ class _E57 extends _Writer {
 
   String metadata() {
     const channels = ['Red', 'Green', 'Blue'];
-    final bounds = StringBuffer(), limits = StringBuffer();
+    final bounds = StringBuffer(),
+        limits = StringBuffer(),
+        coordinates = StringBuffer();
     for (int i = 0; i < 3; i++) {
       final axis = 'xyz'[i], color = 'color${channels[i]}';
+      final name = 'cartesian${'XYZ'[i]}';
+      coordinates.write(
+        axes?[i].prototype(name) ?? '<$name type="Float" precision="single"/>',
+      );
       bounds.write(
         '<${axis}Minimum type="Float">${low[i]}</${axis}Minimum>'
         '<${axis}Maximum type="Float">${high[i]}</${axis}Maximum>',
@@ -270,9 +357,7 @@ class _E57 extends _Writer {
       <colorLimits type="Structure">$limits</colorLimits>
       <points type="CompressedVector" fileOffset="48" recordCount="$count">
         <prototype type="Structure">
-          <cartesianX type="Float" precision="single"/>
-          <cartesianY type="Float" precision="single"/>
-          <cartesianZ type="Float" precision="single"/>
+          $coordinates
           <colorRed type="Integer" minimum="0" maximum="255"/>
           <colorGreen type="Integer" minimum="0" maximum="255"/>
           <colorBlue type="Integer" minimum="0" maximum="255"/>

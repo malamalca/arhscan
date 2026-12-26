@@ -57,7 +57,21 @@ void main() {
         ...frame.take(12),
       ]);
       final file = File('${temp.path}/sample.e57');
-      expect(exportCloud(source, file, ExportFormat.e57), isTrue);
+      final progress = <int>[];
+      expect(
+        exportCloud(source, file, ExportFormat.e57, onProgress: progress.add),
+        isTrue,
+      );
+      expect(progress, orderedEquals(progress.toList()..sort()));
+      final full = File('${temp.path}/full.e57');
+      expect(
+        exportCloud(source, full, ExportFormat.e57, compressE57: false),
+        isTrue,
+      );
+      expect(file.lengthSync(), lessThan(full.lengthSync() * .6));
+      final fullData = ByteData.sublistView(full.readAsBytesSync());
+      expect(fullData.getFloat32(98, le), -1);
+      expect(fullData.getUint16(86, le), 4096 * 4);
       final bytes = file.readAsBytesSync();
       final header = ByteData.sublistView(bytes);
       expect(header.getUint64(16, le), bytes.length);
@@ -78,10 +92,15 @@ void main() {
       final data = logical.takeBytes();
       final fields = ByteData.sublistView(data);
       final second = 80 + fields.getUint16(82, le) + 1;
-      expect(fields.getUint16(second + 6, le), 8);
-      expect(fields.getFloat32(second + 18, le), -1);
-      expect(fields.getFloat32(second + 26, le), -4);
-      expect(data.sublist(second + 42, second + 48), [
+      // X is constant. Y and Z span 1000 mm, requiring 10 bits per sample.
+      expect(
+        List.generate(3, (i) => fields.getUint16(second + 6 + 2 * i, le)),
+        [1, 3, 3],
+      );
+      expect(data[second + 18], 0);
+      expect(data.sublist(second + 19, second + 22), [0, 0xa0, 0x0f]);
+      expect(data.sublist(second + 22, second + 25), [0xe8, 3, 0]);
+      expect(data.sublist(second + 25, second + 31), [
         186,
         151,
         177,
@@ -95,6 +114,36 @@ void main() {
         data.sublist(start, start + header.getUint64(32, le)),
       );
       expect(xml, contains('recordCount="4098"'));
+      expect(
+        xml,
+        contains(
+          'cartesianY type="ScaledInteger" minimum="0" maximum="1000" scale="0.001" offset="-4.0"',
+        ),
+      );
+    },
+  );
+
+  test(
+    'Compressed E57 rounds signed bounds and coordinates to millimeters',
+    () {
+      final scan = Uint8List.fromList(compressedScan);
+      ByteData.sublistView(scan)
+        ..setFloat32(88, 1.0006, le)
+        ..setFloat32(92, 1.9994, le)
+        ..setFloat32(96, 3.0004, le);
+      source.writeAsBytesSync(scan);
+      final file = File('${temp.path}/rounded.e57');
+      final progress = <int>[];
+      expect(
+        exportCloud(source, file, ExportFormat.e57, onProgress: progress.add),
+        isFalse,
+      );
+      expect(progress, [50, 100]);
+      final text = latin1.decode(file.readAsBytesSync());
+      expect(text, contains('<xMinimum type="Float">-0.999</xMinimum>'));
+      expect(text, contains('<yMinimum type="Float">-4.0</yMinimum>'));
+      expect(text, contains('<zMaximum type="Float">1.999</zMaximum>'));
+      expect(text, contains('scale="0.001" offset="-0.999"'));
     },
   );
 

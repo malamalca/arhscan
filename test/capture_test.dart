@@ -113,18 +113,28 @@ void main() {
         ..writeAsBytesSync(compressedScan);
       final files = <File>[];
       final signatures = <String>[];
+      final compressed = <bool>[];
       await startHome(tester, (call) async {
         if (call.method == 'list') return [scan];
         if (call.method == 'previewPath') return source.path;
         expect(call.method, 'share');
         final file = File(call.arguments['exportPath'] as String);
-        signatures.add(String.fromCharCodes(file.readAsBytesSync().take(4)));
+        final bytes = file.readAsBytesSync();
+        signatures.add(String.fromCharCodes(bytes.take(4)));
+        if (file.path.endsWith('.e57')) {
+          compressed.add(String.fromCharCodes(bytes).contains('ScaledInteger'));
+        }
         files.add(file);
         return false; // Cancel sharing and pick another format.
       });
       await tap(tester, find.text('Saved Scans'));
       await tap(tester, find.byIcon(Icons.ios_share));
-      for (final label in ['E57', 'LAS']) {
+      expect(find.textContaining('1 mm precision'), findsOneWidget);
+      for (final label in ['E57', 'E57', 'LAS']) {
+        if (files.length == 1) {
+          await tap(tester, find.text('Compress E57'));
+          expect(find.textContaining('Full precision'), findsOneWidget);
+        }
         await tester.tap(find.text(label));
         await tester.pump();
         for (
@@ -141,7 +151,8 @@ void main() {
         expect(files.last.path, endsWith('.${label.toLowerCase()}'));
         expect(files.last.parent.existsSync(), isFalse);
       }
-      expect(signatures, ['ASTM', 'LASF']);
+      expect(signatures, ['ASTM', 'ASTM', 'LASF']);
+      expect(compressed, [true, false]);
       expect(source.readAsBytesSync(), compressedScan);
     },
   );

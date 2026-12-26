@@ -7,13 +7,14 @@ import 'package:flutter/services.dart';
 import 'main.dart';
 import 'scan_export.dart';
 
-void _convert((String, String, ExportFormat, SendPort) request) {
-  final (source, output, format, port) = request;
+void _convert((String, String, ExportFormat, bool, SendPort) request) {
+  final (source, output, format, compressE57, port) = request;
   try {
     final partial = exportCloud(
       File(source),
       File(output),
       format,
+      compressE57: compressE57,
       onProgress: port.send,
     );
     port.send(partial);
@@ -39,6 +40,7 @@ class _ExportScreenState extends State<ExportScreen> {
   String get name => widget.scan['name'] as String;
   Isolate? worker;
   ExportFormat? active;
+  bool compressE57 = true;
   int progress = 0;
   String? failure;
 
@@ -54,7 +56,7 @@ class _ExportScreenState extends State<ExportScreen> {
       final port = messages.sendPort;
       worker = await Isolate.spawn(
         _convert,
-        (path, output, format, port),
+        (path, output, format, compressE57, port),
         onError: port,
         onExit: port,
       );
@@ -157,30 +159,48 @@ class _ExportScreenState extends State<ExportScreen> {
 
   Widget option(ExportFormat format, IconData icon, String description) {
     final converting = active == format && format != ExportFormat.arhscan;
+    final tile = ListTile(
+      enabled: active == null,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      leading: Icon(icon, color: mint),
+      title: Text(
+        format.name.toUpperCase(),
+        style: const TextStyle(fontWeight: FontWeight.w600),
+      ),
+      subtitle: converting
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Preparing… $progress%'),
+                const SizedBox(height: 6),
+                LinearProgressIndicator(value: progress / 100),
+              ],
+            )
+          : Text(description, style: const TextStyle(color: muted)),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: active == null ? () => export(format) : null,
+    );
     return Card(
       color: panel,
       margin: const EdgeInsets.only(bottom: 12),
-      child: ListTile(
-        enabled: active == null,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        leading: Icon(icon, color: mint),
-        title: Text(
-          format.name.toUpperCase(),
-          style: const TextStyle(fontWeight: FontWeight.w600),
-        ),
-        subtitle: converting
-            ? Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Preparing… $progress%'),
-                  const SizedBox(height: 6),
-                  LinearProgressIndicator(value: progress / 100),
-                ],
-              )
-            : Text(description, style: const TextStyle(color: muted)),
-        trailing: const Icon(Icons.chevron_right),
-        onTap: active == null ? () => export(format) : null,
-      ),
+      child: format == ExportFormat.e57
+          ? Column(
+              children: [
+                tile,
+                const Divider(height: 1, indent: 16, endIndent: 16),
+                SwitchListTile.adaptive(
+                  title: const Text(
+                    'Compress E57',
+                    style: TextStyle(fontSize: 14),
+                  ),
+                  value: compressE57,
+                  onChanged: active == null
+                      ? (value) => setState(() => compressE57 = value)
+                      : null,
+                ),
+              ],
+            )
+          : tile,
     );
   }
 
@@ -201,7 +221,9 @@ class _ExportScreenState extends State<ExportScreen> {
           option(
             ExportFormat.e57,
             Icons.view_in_ar,
-            'Color point cloud for 3D and BIM software',
+            compressE57
+                ? 'Color point cloud · 1 mm precision'
+                : 'Color point cloud · Full precision',
           ),
           option(
             ExportFormat.las,
