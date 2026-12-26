@@ -182,7 +182,7 @@ class Pipeline(unittest.TestCase):
         self.assertEqual((self.root/'points.bin').read_bytes(),original)
         with self.assertRaises(FileExistsError):
             scan.compress(self.file,compact)
-        # A partial final block is recoverable. A damaged block fails explicitly.
+        # A partial final block and a damaged earlier block both lose one frame.
         original=bytearray(compact.read_bytes())
         compact.write_bytes(original[:-1])
         info=scan.process(compact,self.root)
@@ -190,8 +190,58 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(info["frames"],5)
         original[8+scan.HEADER.size+4] ^= 1
         compact.write_bytes(original)
-        with self.assertRaisesRegex(ValueError,"checksum"):
-            list(scan.frames(compact))
+        self.assertEqual([f is None for f in scan.frames(compact)],[True]+[False]*5)
+        info=scan.process(compact,self.root)
+        self.assertEqual((info["frames"],info["partial"]),(5,True))
+
+    def test_damaged_frames_are_skipped(self):
+        first = self.root / "v1.arhscan"
+        scan.demo(first)
+        scan.compress(first, self.file, compact=False)
+        whole = self.file.read_bytes()
+        good = list(scan.frames(self.file))
+        starts, position = [], 8
+        while position < len(whole):
+            starts.append(position)
+            size, _ = scan.BLOCK.unpack_from(whole, position + scan.HEADER.size)
+            position += scan.HEADER.size + scan.BLOCK.size + size
+        bad = starts[12]
+        body = bad + scan.HEADER.size + scan.BLOCK.size
+
+        def damaged(offset, value):
+            data = bytearray(whole)
+            data[offset:offset+len(value)] = value
+            self.file.write_bytes(data)
+            return list(scan.frames(self.file))
+
+        nan = struct.pack("<f", np.nan)
+        # Pixels, checksum, focal length and pose leave the next header in place.
+        for offset, value in [(body + 200, bytes(8)), (body - 4, bytes(4)),
+                              (bad + 16, nan), (bad + 32, nan)]:
+            found = damaged(offset, value)
+            self.assertEqual([i for i, f in enumerate(found) if f is None], [12])
+            for old, new in zip(good[13:], found[13:], strict=True):
+                np.testing.assert_array_equal(old[0], new[0])
+                np.testing.assert_array_equal(old[1], new[1])
+        # Balanced color makes a second pass and must number the frames alike.
+        for color in ("balanced", "original"):
+            info = scan.process(self.file, self.root, color=color)
+            self.assertEqual((info["frames"], info["partial"]), (23, True))
+        # Without valid dimensions or a length there is no way to the next frame.
+        for offset, value in [(bad, bytes(4)), (body - 8, bytes(4))]:
+            found = damaged(offset, value)
+            self.assertEqual((len(found), found[-1]), (13, None))
+
+    def test_damaged_v1_pose_keeps_later_frames(self):
+        scan.demo(self.file)
+        data = bytearray(self.file.read_bytes())
+        data[8+32:8+36] = struct.pack("<f", np.nan)
+        self.file.write_bytes(data)
+        found = list(scan.frames(self.file))
+        self.assertEqual([f is None for f in found], [True]+[False]*23)
+        with self.assertRaisesRegex(ValueError, "damaged or incomplete"):
+            scan.compress(self.file, self.root / "copy.arhscan")
+        self.assertFalse((self.root / "copy.arhscan").exists())
 
     def test_bounded_v2_decode(self):
         import zlib
