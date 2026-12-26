@@ -79,6 +79,24 @@ void main() {
     expect(readPreview(file).count, 2);
   });
 
+  test('Measure the tolerance straight out from the pane', () {
+    // The first ray ends at Z = 4. A pane just before that is met obliquely:
+    // the sample is twice as far behind it in camera depth as straight out.
+    int kept(double behind) {
+      file.writeAsBytesSync(
+        glassScan([
+          [-2, 4 - behind, 1, 4 - behind, 0, 3],
+        ]),
+      );
+      int count = 0;
+      readScan(file, (_, _, _, _) => count++);
+      return count;
+    }
+
+    expect(kept(.02), 4);
+    expect(kept(.04), 2);
+  });
+
   test('Reject broken boundaries before emitting points', () {
     final corrupt = glassScan([])..[20] = 1;
     for (final bytes in [

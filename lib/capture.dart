@@ -448,10 +448,14 @@ class _GlassControls extends StatelessWidget {
     final instruction = pending
         ? 'Aim at the diagonally opposite frame corner'
         : 'Aim at a solid frame corner';
+    // A failed mark leaves its message up. Keep the depth readable beside it.
+    final message = state['glassMessage'] as String?;
     return Column(
       children: [
         Text(
-          state['glassMessage'] as String? ?? '$instruction · $distance',
+          message == null
+              ? '$instruction · $distance'
+              : '$message $distance',
           textAlign: TextAlign.center,
           style: const TextStyle(fontSize: 12, color: Color(0xffe0baff)),
         ),

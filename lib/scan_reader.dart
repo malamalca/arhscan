@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 const _le = Endian.little;
@@ -204,13 +205,16 @@ class _Pane {
   }
 
   // The ray runs from the original camera to the measured point, in ARKit
-  // axes. Allow 3 cm of optical depth beyond the hit for the frame itself.
-  bool blocks(List<double> m, double rx, double ry, double rz, double depth) {
+  // axes. Allow 3 cm beyond the plane, measured straight out from it, for the
+  // frame and depth noise.
+  bool blocks(List<double> m, double rx, double ry, double rz) {
     final det = rx * dz - rz * dx;
     if (det.abs() <= 1e-7) return false;
     final ox = x - m[12], oz = z - m[14];
     final t = (ox * dz - oz * dx) / det;
-    if (t <= 0 || (1 - t) * depth <= .03) return false;
+    if (t <= 0 || (1 - t) * det.abs() <= .03 * sqrt(dx * dx + dz * dz)) {
+      return false;
+    }
     final y = m[13] + t * ry;
     if (y < bottom || y > top) return false;
     final s = (ox * rz - oz * rx) / det;
@@ -272,7 +276,7 @@ void _project(
       final ry = m[1] * x + m[5] * y - m[9] * d;
       final rz = m[2] * x + m[6] * y - m[10] * d;
       for (int i = 0; i < panes.length; i++) {
-        if (panes[i].blocks(m, rx, ry, rz, d)) continue pixel;
+        if (panes[i].blocks(m, rx, ry, rz)) continue pixel;
       }
       // ARKit looks along -Z. Convert world (X,Y,Z) to desktop (X,-Z,Y).
       emit(

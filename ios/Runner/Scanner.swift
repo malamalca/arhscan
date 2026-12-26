@@ -1,6 +1,7 @@
 import ARKit
 import AVFoundation
 import Compression
+import CoreImage
 import Flutter
 import simd
 import UIKit
@@ -14,76 +15,20 @@ final class ScannerFactory: NSObject, FlutterPlatformViewFactory {
     }
 }
 
-// Show ARKit's camera buffer without copying it through the CPU. The sensor
-// image is landscape, so turn the layer clockwise for the portrait screen.
-private final class CameraView: UIView {
-    private let video = AVSampleBufferDisplayLayer()
-    private var format: CMVideoFormatDescription?
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        clipsToBounds = true
-        video.videoGravity = .resizeAspectFill
-        layer.addSublayer(video)
-    }
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        video.bounds = CGRect(x: 0, y: 0, width: bounds.height, height: bounds.width)
-        video.position = CGPoint(x: bounds.midX, y: bounds.midY)
-        video.setAffineTransform(CGAffineTransform(rotationAngle: .pi / 2))
-        CATransaction.commit()
-    }
-
-    func show(_ image: CVPixelBuffer, at time: Double) {
-        if video.status == .failed { video.flush() }
-        guard video.isReadyForMoreMediaData else { return }
-        if format.map({ !CMVideoFormatDescriptionMatchesImageBuffer($0, imageBuffer: image) }) ?? true {
-            format = nil
-            CMVideoFormatDescriptionCreateForImageBuffer(
-                allocator: kCFAllocatorDefault, imageBuffer: image, formatDescriptionOut: &format)
-        }
-        guard let format = format else { return }
-        var timing = CMSampleTimingInfo(
-            duration: .invalid,
-            presentationTimeStamp: CMTime(seconds: time, preferredTimescale: 1_000_000),
-            decodeTimeStamp: .invalid)
-        var created: CMSampleBuffer?
-        CMSampleBufferCreateReadyWithImageBuffer(
-            allocator: kCFAllocatorDefault, imageBuffer: image, formatDescription: format,
-            sampleTiming: &timing, sampleBufferOut: &created)
-        guard let sample = created else { return }
-        if let list = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true),
-           CFArrayGetCount(list) > 0 {
-            let flags = unsafeBitCast(CFArrayGetValueAtIndex(list, 0), to: CFMutableDictionary.self)
-            CFDictionarySetValue(
-                flags,
-                Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
-                Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
-        }
-        video.enqueue(sample)
-    }
-
-    func clear() { video.flushAndRemoveImage() }
-}
-
 // One session per platform view. UI and session callbacks arrive on main.
 // Only one ARFrame at a time may be retained by the processing queue.
 final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
     private let root: UIView
-    private let camera = CameraView()
+    private let photo = UIImageView()
     private let tint = UIImageView()
     private let markerOverlay = MarkerOverlay()
     private let session = ARSession()
     private let channel: FlutterMethodChannel
     private let worker = DispatchQueue(label: "arhscan.capture", qos: .userInitiated)
     private let capture = Recording()
+    private let context = CIContext(options: [.cacheIntermediates: false])
     private var processing = false
     private var lastPreview = -1.0
-    private var lastWork = -1.0
     // Remember tracking trouble on frames that never reach the worker.
     private var lost = false
     private var relocalizing = false
@@ -107,13 +52,13 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
             ownsBatteryMonitoring = true
         }
         root.backgroundColor = .black
-        for layer in [camera, tint] {
+        for layer in [photo, tint] {
             layer.frame = root.bounds
             layer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            layer.contentMode = .scaleAspectFill
             layer.clipsToBounds = true
             root.addSubview(layer)
         }
-        tint.contentMode = .scaleAspectFill
         markerOverlay.frame = root.bounds
         markerOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         markerOverlay.isOpaque = false
@@ -149,12 +94,6 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
         let config = ARWorldTrackingConfiguration()
         config.frameSemantics.insert(.sceneDepth)
         config.worldAlignment = .gravity
-        // About four frames are stored per second. Prefer 30 fps to 60 for less heat.
-        let standard = config.videoFormat
-        if let format = ARWorldTrackingConfiguration.supportedVideoFormats.first(where: {
-            $0.framesPerSecond == 30 && $0.imageResolution == standard.imageResolution
-                && $0.captureDeviceType == standard.captureDeviceType
-        }) { config.videoFormat = format }
         // Preview, recording and pause all use the live camera without touch input.
         previousIdleTimerDisabled = UIApplication.shared.isIdleTimerDisabled
         UIApplication.shared.isIdleTimerDisabled = true
@@ -183,7 +122,7 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
         running = false
         session.delegate = nil
         session.pause()
-        camera.clear()
+        photo.image = nil
         tint.image = nil
         markerOverlay.show([], size: .zero)
     }
@@ -295,27 +234,28 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
         if tracking { lastGood = CACurrentMediaTime() } else { lost = true }
         let t = frame.timestamp
         let hot = thermal == .serious || thermal == .critical
-        if t - lastPreview >= (hot ? 1.0/18 : 1.0/35) {
-            lastPreview = t
-            camera.show(frame.capturedImage, at: t)
-        }
-        // Keyframes are at least 0.24 s apart. One overlay pass fits between them
-        // unless the phone is hot.
-        guard !processing, t - lastWork >= (hot ? 0.24 : 0.12) else { return }
-        lastWork = t
+        // The overlay only fits the image it was computed from. Always show both
+        // from the same frame, and slow both down together when the phone is hot.
+        guard !processing, t - lastPreview >= (hot ? 1.0/13 : 1.0/20) else { return }
+        lastPreview = t
         let usable = tracking, interrupted = lost, relocalized = relocalizing
         lost = false
         relocalizing = false
         processing = true
         // The worker must not own the view, or UIKit could be released off main.
-        worker.async { [weak self, capture] in
+        worker.async { [weak self, capture, context] in
             autoreleasepool {
+                let input = CIImage(cvPixelBuffer: frame.capturedImage)
+                let s = min(1.0, 1152.0/input.extent.width)
+                let preview = input.transformed(by: CGAffineTransform(scaleX: s, y: s))
+                let image = context.createCGImage(preview, from: preview.extent)
                 if interrupted { capture.trackingLost(relocalizing: relocalized) }
                 let mask = usable ? capture.consume(frame) : nil
                 let hits = capture.mode == "recording" ? capture.markers.visible : []
                 let sensor = capture.markers.size
                 DispatchQueue.main.async { [weak self] in
                     guard let self = self, !self.closed else { return }
+                    if let image = image { self.photo.image = UIImage(cgImage: image, scale: 1, orientation: .right) }
                     self.tint.image = mask.map { UIImage(cgImage: $0, scale: 1, orientation: .right) }
                     self.markerOverlay.show(hits, size: sensor)
                     self.processing = false
@@ -449,20 +389,20 @@ struct ScanMinimap {
     static let pointLimit = 4096
     static let pathLimit = 1024
     private(set) var points: [SIMD4<Float>] = []
-    private var sources: [(origin: SIMD4<Float>, depth: Float)] = []
+    private var origins: [SIMD4<Float>] = []
     private(set) var path: [SIMD4<Float>] = []
     private var spacing = 1
     private var camera: [SIMD4<Float>] = []
 
-    mutating func add(_ point: SIMD4<Float>, index: Int, origin: SIMD4<Float> = .zero, depth: Float = 0) {
+    mutating func add(_ point: SIMD4<Float>, index: Int, origin: SIMD4<Float> = .zero) {
         guard index % spacing == 0 else { return }
         if points.count == Self.pointLimit {
-            sources = stride(from: 0, to: sources.count, by: 2).map { sources[$0] }
+            origins = stride(from: 0, to: origins.count, by: 2).map { origins[$0] }
             points = stride(from: 0, to: points.count, by: 2).map { points[$0] }
             spacing *= 2
         }
         points.append(point)
-        sources.append((origin, depth))
+        origins.append(origin)
     }
 
     mutating func locate(_ pose: simd_float4x4) {
@@ -498,9 +438,7 @@ struct ScanMinimap {
             vertices.withUnsafeBytes { FlutterStandardTypedData(float32: Data($0)) }
         }
         let visible = panes.isEmpty ? points : points.indices.compactMap { i -> SIMD4<Float>? in
-            let source = sources[i]
-            return panes.contains { $0.blocks(from: source.origin, point: points[i], depth: source.depth) }
-                ? nil : points[i]
+            panes.contains { $0.blocks(from: origins[i], point: points[i]) } ? nil : points[i]
         }
         return ["points": pack(visible), "path": pack(path), "camera": pack(camera)]
     }
@@ -529,12 +467,12 @@ struct ScanCoverage {
         overlapping = 0
     }
 
-    mutating func sample(_ world: SIMD4<Float>, quality: UInt8, write: Bool, depth: Float = 0) -> Level {
+    mutating func sample(_ world: SIMD4<Float>, quality: UInt8, write: Bool) -> Level {
         let key = Cell(world)
         let frame = cameras.count - 1
         guard var seen = cells[key] else {
             guard write, cells.count < Self.limit else { return .unseen }
-            minimap.add(world, index: cells.count, origin: cameras[frame], depth: depth)
+            minimap.add(world, index: cells.count, origin: cameras[frame])
             cells[key] = Observation(anchor: frame, high: quality == 2)
             return .first
         }
@@ -832,8 +770,7 @@ private final class Recording {
         if !panes.isEmpty {
             hits.removeAll { hit in
                 guard let center = hit.center else { return false }
-                let z = simd_dot(pose.columns.3 - center, pose.columns.2)
-                return panes.contains { $0.blocks(from: pose.columns.3, point: center, depth: z) }
+                return panes.contains { $0.blocks(from: pose.columns.3, point: center) }
             }
         }
         // The overlay uses every second pixel. Between keyframes skip the others.
@@ -861,15 +798,19 @@ private final class Recording {
                         // Stipple gaps instead of flooding the camera view with red.
                         // Lossless still writes the original invalid samples below.
                         let shown = (u | v) & 1 == 0, j = ((v/2)*mw + u/2)*4
-                        var stop = Float.infinity
+                        // Nearest pane, and the depths 3 cm before and beyond it.
+                        var stop = Float.infinity, near = stop, limit = stop
                         if !panes.isEmpty {
                             let ray = pose * SIMD4<Float>((Float(u)-cx)/fx, (cy-Float(v))/fy, -1, 0)
                             for pane in panes {
-                                stop = min(stop, pane.intersection(from: pose.columns.3, ray: ray))
+                                guard let hit = pane.hit(from: pose.columns.3, ray: ray) else { continue }
+                                stop = min(stop, hit.at)
+                                near = min(near, hit.at - hit.slack)
+                                limit = min(limit, hit.at + hit.slack)
                             }
                         }
-                        let purple = stop <= 5 && (!usable || d >= stop - 0.03)
-                        let behind = d > stop + 0.03
+                        let purple = stop <= 5 && (!usable || d >= near)
+                        let behind = d > limit
                         if stop <= 5 && (behind || !usable) { masked += 1 }
                         if shown && purple {
                             out[j] = 90; out[j+1] = 34; out[j+2] = 126; out[j+3] = 128
@@ -895,7 +836,7 @@ private final class Recording {
                         // boundaries apply to every observation in both readers.
                         guard usable && !behind else { continue }
                         valid += 1
-                        let level = coverage.sample(world, quality: q, write: write, depth: d)
+                        let level = coverage.sample(world, quality: q, write: write)
                         guard shown && !purple else { continue }
                         switch level {
                         case .unseen: break

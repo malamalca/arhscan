@@ -13,18 +13,52 @@ final class RunnerTests: XCTestCase {
         ], transform: transform))
         let eye = SIMD4<Float>(0,0,0,1), far = SIMD4<Float>(0,0,-2,1)
         XCTAssertTrue(pane.inView(matrix_identity_float4x4, lens: SIMD4(2,2,2,1), width: 5, height: 3))
-        XCTAssertTrue(pane.blocks(from: eye, point: far, depth: 2))
-        XCTAssertTrue(pane.blocks(from: far, point: eye, depth: 2))
-        XCTAssertFalse(pane.blocks(from: eye, point: SIMD4(0,0,-1.02,1), depth: 1.02))
-        XCTAssertFalse(pane.blocks(from: eye, point: SIMD4(0,0,-0.5,1), depth: 0.5))
-        XCTAssertFalse(pane.blocks(from: eye, point: SIMD4(2,0,-2,1), depth: 2))
-        XCTAssertFalse(pane.blocks(from: eye, point: SIMD4(0,1,-2,1), depth: 2))
-        XCTAssertFalse(pane.blocks(from: eye, point: SIMD4(2,0,0,1), depth: 2))
+        XCTAssertTrue(pane.blocks(from: eye, point: far))
+        XCTAssertTrue(pane.blocks(from: far, point: eye))
+        XCTAssertFalse(pane.blocks(from: eye, point: SIMD4(0,0,-1.02,1)))
+        XCTAssertFalse(pane.blocks(from: eye, point: SIMD4(0,0,-0.5,1)))
+        XCTAssertFalse(pane.blocks(from: eye, point: SIMD4(2,0,-2,1)))
+        XCTAssertFalse(pane.blocks(from: eye, point: SIMD4(0,1,-2,1)))
+        XCTAssertFalse(pane.blocks(from: eye, point: SIMD4(2,0,0,1)))
         var map = ScanMinimap()
         map.record(eye, newSegment: true)
-        map.add(far, index: 0, origin: eye, depth: 2)
+        map.add(far, index: 0, origin: eye)
         XCTAssertEqual(map.snapshot(excluding: [pane])?["points"]?.data.count, 0)
         XCTAssertEqual(map.snapshot?["points"]?.data.count, 16)
+    }
+
+    func testGlassToleranceIsMeasuredFromThePlane() throws {
+        let pane = try XCTUnwrap(GlassPane(SIMD4(-1,-1,0,1), SIMD4(1,1,0,1)))
+        // From 60 degrees off axis, 2 cm behind the glass is 4 cm along the ray.
+        let eye = SIMD4<Float>(2*sin(Float.pi/3), 0, 1, 1)
+        XCTAssertFalse(pane.blocks(from: eye, point: SIMD4(0,0,-0.02,1)))
+        XCTAssertTrue(pane.blocks(from: eye, point: SIMD4(0,0,-0.04,1)))
+        let hit = try XCTUnwrap(pane.hit(from: SIMD4(0,0,1,1), ray: SIMD4(0,0,-1,0)))
+        XCTAssertEqual(hit.at, 1, accuracy: 1e-5)
+        XCTAssertEqual(hit.slack, 0.03, accuracy: 1e-5)
+    }
+
+    func testGlassWindowsSurviveUntilIdentifiedAsSomethingElse() throws {
+        func pane(_ left: Float, _ right: Float, z: Float = 0) throws -> GlassPane {
+            try XCTUnwrap(GlassPane(SIMD4(left,0,z,1), SIMD4(right,1,z,1)))
+        }
+        let first = UUID(), second = UUID()
+        var filter = GlassFilter()
+        filter.track([(id: first, sighting: .unsure)])
+        XCTAssertTrue(filter.windows.isEmpty)
+        filter.track([(id: first, sighting: .window(try pane(0,1)))])
+        filter.track([(id: first, sighting: .window(try pane(0,1.2)))])
+        XCTAssertEqual(filter.windows.map { $0.b.x }, [1.2])
+        filter.track([(id: first, sighting: .unsure)])
+        filter.track([])
+        XCTAssertEqual(filter.windows.count, 1)
+        // A window elsewhere leaves it alone. A larger one over it replaces it.
+        filter.track([(id: second, sighting: .window(try pane(0,2,z: 1)))])
+        XCTAssertEqual(filter.windows.count, 2)
+        filter.track([(id: second, sighting: .window(try pane(-0.05,2)))])
+        XCTAssertEqual(filter.windows.map { $0.b.x }, [2])
+        filter.track([(id: second, sighting: .other)])
+        XCTAssertTrue(filter.windows.isEmpty)
     }
 
     func testGlassHeaderMatchesWindowsFixture() throws {

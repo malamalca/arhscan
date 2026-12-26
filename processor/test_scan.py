@@ -9,6 +9,19 @@ import scan
 
 
 class Pipeline(unittest.TestCase):
+    def test_glass_tolerance_is_measured_from_the_plane(self):
+        pane = np.array([[-1, 0, 1, 0, -1, 1.]])
+        for degrees in (0, 45, 60, 75):
+            a = np.radians(degrees)
+            pose = np.eye(4)
+            pose[:3, :3] = [[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]]
+            pose[:3, 3] = [2*np.sin(a), 0, 2*np.cos(a)]
+            image = np.zeros((1, 1), scan.PIXEL)
+            for behind, kept in ((-.5, True), (.02, True), (.029, True), (.031, False), (.1, False)):
+                image['depth'] = 2 + behind/np.cos(a)
+                out = scan.mask_glass(image, pose, (200, 200, 0, 0), pane)
+                self.assertEqual(out['depth'][0, 0] > 0, kept, (degrees, behind))
+
     def test_glass_filters_both_sides_before_reconstruction(self):
         table = struct.pack("<I6f", 1, -.6, -1, .6, -1, -.4, .4) + bytes(127*24)
         image = np.zeros((3, 5), scan.PIXEL)

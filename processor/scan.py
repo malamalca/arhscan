@@ -61,7 +61,9 @@ def mask_glass(image, pose, intrinsics, panes):
         t = (ox*dz - oz*dx) / det
         s = (ox*rz - oz*rx) / det
         height = y + t*ry
-        blocked |= ((t > 0) & ((1-t)*d > .03) & (s >= 0) & (s <= 1)
+        # Allow 3 cm beyond the plane, measured straight out from it.
+        beyond = (1-t) * np.abs(det) / np.hypot(dx, dz)
+        blocked |= ((t > 0) & (beyond > .03) & (s >= 0) & (s <= 1)
                     & (height >= bottom) & (height <= top))
     if blocked.any():
         image = image.copy()

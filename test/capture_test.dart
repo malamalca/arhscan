@@ -307,7 +307,7 @@ void main() {
       var tracking = false;
       var observations = 0;
       var thermal = 'nominal';
-      String? warning;
+      String? warning, glassMessage;
       var mode = 'ready';
       bool glass = false, auto = true, pending = false;
       int manual = 0;
@@ -354,6 +354,7 @@ void main() {
                 'glassManual': manual,
                 'glassPending': pending,
                 'glassDepth': tracking ? 1.24 : null,
+                'glassMessage': ?glassMessage,
               },
               'tracking': tracking,
               'battery': 74,
@@ -490,6 +491,11 @@ void main() {
       expect(find.text('Glass'), findsOneWidget);
       await press('Auto 1');
       expect(find.text('Auto off'), findsOneWidget);
+      glassMessage = 'Hold the crosshair on a solid frame corner.';
+      await tick();
+      expect(find.text('$glassMessage 1.24 m'), findsOneWidget);
+      glassMessage = null;
+      await tick();
       await press('Mark glass');
       expect(find.textContaining('diagonally opposite'), findsOneWidget);
       await tester.tap(find.byTooltip('Cancel first corner'));
