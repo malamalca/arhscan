@@ -11,8 +11,8 @@ There is no installer yet, so the app is built on your PC. You do this once.
    - [Flutter](https://docs.flutter.dev/get-started/install/windows/desktop) (tested with 3.44.7)
    - Visual Studio with the **Desktop development with C++** workload
 2. Download or clone this repository.
-3. Double-click **Setup Windows.cmd** and wait for `LidarScan is ready`.
-4. Double-click **Start LidarScan.cmd**.
+3. Double-click **Setup Windows.cmd** and wait for `LidArch is ready`.
+4. Double-click **Start LidArch.cmd**.
 
 The app opens with a sample room. If you see it, everything works.
 
@@ -59,7 +59,7 @@ Coordinates are in meters with Z pointing up. The origin is where the iPhone sta
 | Problem | Try this |
 | --- | --- |
 | **Setup stopped** | Run `flutter doctor` and check that Python 3.11 is installed |
-| The app asks you to run **Setup Windows.cmd** | Run it again and start the app with **Start LidarScan.cmd** |
+| The app asks you to run **Setup Windows.cmd** | Run it again and start the app with **Start LidArch.cmd** |
 | **Damaged or incomplete frames skipped** | Compare the file size with the original on the iPhone and copy it again if they differ |
 | Navigation is slow | Lower **Preview points** |
 | The preview is empty after a cut | Widen the slice or click **Reset all** |

@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="docs/images/icon.png" width="96" alt="LidarScan app icon">
+  <img src="docs/images/icon.png" width="96" alt="LidArch app icon">
 </p>
 
-<h1 align="center">LidarScan</h1>
+<h1 align="center">LidArch</h1>
 
 <p align="center">
   <b>Scan rooms with your iPhone. Get a colored 3D point cloud you can measure and draw from.</b>
@@ -20,7 +20,7 @@
 
 <p align="center"><sub>App screens with a computer-generated demo room.</sub></p>
 
-LidarScan uses the LiDAR scanner in iPhone Pro models to record existing rooms and buildings. Walk through a room, check the result on the spot and export it to your CAD, BIM or point cloud software. It is made for architects, surveyors and anyone who needs to capture a space before drawing it.
+LidArch uses the LiDAR scanner in iPhone Pro models to record existing rooms and buildings. Walk through a room, check the result on the spot and export it to your CAD, BIM or point cloud software. It is made for architects, surveyors and anyone who needs to capture a space before drawing it.
 
 **Your scans stay on your devices.** There is no account, no upload and no tracking, and the app works offline.
 
@@ -64,10 +64,10 @@ The [iPhone guide](docs/field/iphone.md) explains colors, glass and markers in d
 
 ## Get the app
 
-LidarScan is not on the App Store yet. Until then, you can build it yourself:
+LidArch is not on the App Store yet. Until then, you can build it yourself:
 
 - **iPhone:** follow the [Mac build guide](docs/development/mac.md). You need a Mac with Xcode.
-- **Windows:** follow the [Windows setup](docs/field/windows.md#set-up), then double-click `Start LidarScan.cmd`.
+- **Windows:** follow the [Windows setup](docs/field/windows.md#set-up), then double-click `Start LidArch.cmd`.
 
 ## Good to know
 
@@ -81,6 +81,6 @@ Measurements are approximate and do not replace a professional survey. Check imp
 - [Development and testing](docs/development/testing.md)
 - [All documentation](docs/README.md)
 
-Questions or problems? See the [support page](https://www.arhim.si/lidarscan/), email [lidarscan@arhim.si](mailto:lidarscan@arhim.si) or [open an issue](https://github.com/malamalca/arhscan/issues).
+Questions or problems? See the [support page](https://www.arhim.si/lidarch/), email [lidarscan@arhim.si](mailto:lidarscan@arhim.si) or [open an issue](https://github.com/malamalca/arhscan/issues).
 
-LidarScan is developed by ARHIM d.o.o. Read the [privacy policy](https://www.arhim.si/lidarscan/privacy.html).
+LidArch is developed by ARHIM d.o.o. Read the [privacy policy](https://www.arhim.si/lidarch/privacy.html).

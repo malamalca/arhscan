@@ -26,7 +26,7 @@ inline void RegisterDialogs(flutter::BinaryMessenger* messenger, HWND owner) {
     dialog.lpstrFile = file;
     dialog.nMaxFile = 32768;
     dialog.lpstrDefExt = open ? L"arhscan" : e57 ? L"e57" : report ? L"json" : L"ply";
-    dialog.lpstrFilter = open ? L"LidarScan capture\0*.arhscan\0\0"
+    dialog.lpstrFilter = open ? L"LidArch capture\0*.arhscan\0\0"
                        : e57 ? L"E57 point cloud\0*.e57\0\0"
                        : report ? L"Alignment report\0*.json\0\0"
                              : L"Binary PLY\0*.ply\0\0";

@@ -1,8 +1,8 @@
-# LidarScan documentation
+# LidArch documentation
 
 New here? Start with the [project overview](../README.md).
 
-## Using LidarScan
+## Using LidArch
 
 | Guide | What it covers |
 | --- | --- |
@@ -20,4 +20,4 @@ New here? Start with the [project overview](../README.md).
 | [Recording format](development/recording-format.md) | The `.arhscan` file layout |
 | [App Store release](release/app-store.md) | Checklist for publishing a version |
 
-[Support page](https://www.arhim.si/lidarscan/) · [Privacy policy](https://www.arhim.si/lidarscan/privacy.html)
+[Support page](https://www.arhim.si/lidarch/) · [Privacy policy](https://www.arhim.si/lidarch/privacy.html)

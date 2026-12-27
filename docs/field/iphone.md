@@ -116,7 +116,7 @@ Tap the export icon beside a scan or in the 3D viewer, then choose a format.
 
 E57 and LAS files contain colored points in meters with Z pointing up. Leave **Compress E57** on for smaller files with coordinates rounded to 1 mm.
 
-You can also find the original recordings in **Files → On My iPhone → LidarScan**. Deleting the app deletes them, so export anything you want to keep.
+You can also find the original recordings in **Files → On My iPhone → LidArch**. Deleting the app deletes them, so export anything you want to keep.
 
 ## Limits
 

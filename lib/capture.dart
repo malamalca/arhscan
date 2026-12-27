@@ -59,7 +59,7 @@ class _CaptureState extends State<Capture> with WidgetsBindingObserver {
             'Saved ${info?['name']}. Open Saved Scans to view or export it.';
       }
     } on PlatformException {
-      message = 'Check Files → On My iPhone → LidarScan for the recording.';
+      message = 'Check Files → On My iPhone → LidArch for the recording.';
     } on MissingPluginException {
       message = 'The camera session ended.';
     }
@@ -453,9 +453,7 @@ class _GlassControls extends StatelessWidget {
     return Column(
       children: [
         Text(
-          message == null
-              ? '$instruction · $distance'
-              : '$message $distance',
+          message == null ? '$instruction · $distance' : '$message $distance',
           textAlign: TextAlign.center,
           style: const TextStyle(fontSize: 12, color: Color(0xffe0baff)),
         ),

@@ -25,7 +25,7 @@ The script checks Xcode and Flutter, runs the tests, makes an unsigned build and
 2. In Xcode, open **Settings → Accounts** and add your Apple account.
 3. Select **Runner → TARGETS → Runner → Signing & Capabilities** and turn on automatic signing.
 4. Choose your team:
-   - **ARHIM developers:** select ARHIM d.o.o. and keep the bundle ID `si.arhim.lidarscan`.
+   - **ARHIM developers:** select ARHIM d.o.o. and keep the bundle ID `si.arhim.lidarch`.
    - **Everyone else:** select your own team and enter your own bundle ID.
 
 Do not commit personal signing settings, certificates or scans. Check `git diff -- ios/Runner.xcodeproj/project.pbxproj` before each commit.

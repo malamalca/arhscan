@@ -1,4 +1,4 @@
-LidarScan records rooms and buildings as colored 3D point clouds with the LiDAR scanner in your iPhone. Everything is processed on the device. There is no account, subscription or upload.
+LidArch records rooms and buildings as colored 3D point clouds with the LiDAR scanner in your iPhone. Everything is processed on the device. There is no account, subscription or upload.
 
 REQUIRES LIDAR
 Scanning works only on iPhone Pro and Pro Max models with a rear LiDAR scanner (iPhone 12 Pro and later) running iOS 15 or later.
@@ -21,7 +21,7 @@ EXPORT YOUR DATA
 • Send files with the share sheet or open them in the Files app
 
 PRIVATE BY DESIGN
-Scans stay on your iPhone until you share, copy or back them up. LidarScan collects no data and works offline.
+Scans stay on your iPhone until you share, copy or back them up. LidArch collects no data and works offline.
 
 GOOD TO KNOW
 LiDAR range is up to 5 m. Glass, mirrors and shiny or very dark surfaces can leave gaps. Each scan has its own origin and is not georeferenced. Measurements are approximate and do not replace a professional survey. Check important dimensions before you build.

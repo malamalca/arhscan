@@ -121,8 +121,8 @@ void main() {
       await tester.pumpWidget(
         Builder(
           builder: (context) {
-            // LidarScan selects the Windows studio here, so reuse only its theme.
-            final app = const LidarScan().build(context) as MaterialApp;
+            // LidArch selects the Windows studio here, so reuse only its theme.
+            final app = const LidArch().build(context) as MaterialApp;
             return RepaintBoundary(
               key: key,
               child: MaterialApp(

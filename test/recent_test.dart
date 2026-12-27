@@ -19,7 +19,7 @@ void main() {
     'Recent scans survive restart, deduplicate, limit, clear, and ignore malformed data',
     () async {
       final folder = await Directory.systemTemp.createTemp(
-        'LidarScan-recent-test-',
+        'LidArch-recent-test-',
       );
       addTearDown(() => folder.delete(recursive: true));
       final dest = File('${folder.path}/settings/recent.json');

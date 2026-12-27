@@ -1,6 +1,6 @@
 # Development and testing
 
-LidarScan has three parts:
+LidArch has three parts:
 
 - **iPhone app:** Flutter screens with native Swift code for ARKit capture
 - **Windows app:** Flutter screens that call the Python processor

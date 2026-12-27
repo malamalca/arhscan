@@ -6,19 +6,19 @@ import 'main.dart';
 const privacyPolicy = [
   (
     'No data collection',
-    'LidarScan has no account, ads, analytics or tracking. It does not connect to '
+    'LidArch has no account, ads, analytics or tracking. It does not connect to '
         'the internet, and the developer receives none of your data.',
   ),
   (
     'Camera and LiDAR',
-    'The camera and LiDAR scanner turn on only after you tap New Scan. LidarScan '
+    'The camera and LiDAR scanner turn on only after you tap New Scan. LidArch '
         'uses them to show the preview and to record depth, color and camera '
         'position. Recordings can show private rooms, objects or people. Ask for '
         'permission before scanning other people or their property.',
   ),
   (
     'Where scans are kept',
-    'Scans are saved in the LidarScan folder on this iPhone, which you can open in '
+    'Scans are saved in the LidArch folder on this iPhone, which you can open in '
         'the Files app. They may be included in your iPhone backups, depending on '
         'your settings.',
   ),
@@ -30,7 +30,7 @@ const privacyPolicy = [
   ),
   (
     'Camera access',
-    'You can turn camera access off for LidarScan at any time in iPhone Settings. '
+    'You can turn camera access off for LidArch at any time in iPhone Settings. '
         'Saved scans remain available.',
   ),
 ];
@@ -74,7 +74,7 @@ class About extends StatelessWidget {
           const SizedBox(height: 20),
           OutlinedButton(
             onPressed: () =>
-                showLicensePage(context: context, applicationName: 'LidarScan'),
+                showLicensePage(context: context, applicationName: 'LidArch'),
             child: const Text('Open-source licenses'),
           ),
         ],

@@ -7,7 +7,7 @@ if not exist ".venv\Scripts\python.exe" (
 ".venv\Scripts\python.exe" -m pip install --only-binary=:all: -r processor\requirements.txt || goto failed
 call flutter pub get || goto failed
 call flutter build windows --release || goto failed
-echo LidarScan is ready. Open Start LidarScan.cmd.
+echo LidArch is ready. Open Start LidArch.cmd.
 pause
 exit /b 0
 :failed

@@ -1,6 +1,6 @@
 # App Store release
 
-A checklist for publishing LidarScan. You need a Mac with Xcode 26 or later, a LiDAR iPhone and access to the ARHIM d.o.o. Apple Developer team as Account Holder, Admin or App Manager.
+A checklist for publishing LidArch. You need a Mac with Xcode 26 or later, a LiDAR iPhone and access to the ARHIM d.o.o. Apple Developer team as Account Holder, Admin or App Manager.
 
 Apple's requirements were last checked on December 26, 2026. From April 2027 Apple requires the iOS 27 SDK.
 
@@ -8,10 +8,10 @@ Apple's requirements were last checked on December 26, 2026. From April 2027 App
 
 - [ ] The [developer account](https://developer.apple.com/account) is active and has no agreements waiting.
 - [ ] `lidarscan@arhim.si` receives mail.
-- [ ] The [support page](https://www.arhim.si/lidarscan/) and [privacy policy](https://www.arhim.si/lidarscan/privacy.html) load and match `docs/index.html` and `docs/privacy.html`. Upload the files again if they have changed. Apple rejects the app if these pages do not load.
+- [ ] The [support page](https://www.arhim.si/lidarch/) and [privacy policy](https://www.arhim.si/lidarch/privacy.html) load and match `docs/index.html` and `docs/privacy.html`. Upload the files again if they have changed. Apple rejects the app if these pages do not load.
 - [ ] The version in `pubspec.yaml` is correct. The first release is `1.0.0+1`. The number after `+` must grow with every upload.
 
-The bundle ID is `si.arhim.lidarscan`. It cannot change after the first upload.
+The bundle ID is `si.arhim.lidarch`. It cannot change after the first upload.
 
 ## 2. Test
 
@@ -50,11 +50,11 @@ The script checks the setup, runs the tests and builds a signed `.ipa`. It does 
 
 ## 5. Fill in App Store Connect
 
-Create an iOS app in English (U.S.) with the bundle ID above and any SKU, for example `lidarscan-ios`. The texts are in `appstore/metadata/`.
+Create an iOS app in English (U.S.) with the bundle ID above and any SKU, for example `lidarch-ios`. The texts are in `appstore/metadata/`.
 
 | Section | Answer |
 | --- | --- |
-| Name | `LidarScan`. If it is taken, use `LidarScan: Point Clouds`. |
+| Name | `LidArch`. If it is taken, use `LidArch: Point Clouds`. |
 | Category | Utilities, secondary Productivity |
 | App Privacy | **Data Not Collected** |
 | Age rating | **No** or **None** to every question. Expected result: 4+. |

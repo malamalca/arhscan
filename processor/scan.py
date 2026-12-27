@@ -1,4 +1,4 @@
-"""LidarScan recordings (.arhscan v1–3). Lengths are metres unless marked mm."""
+"""LidArch recordings (.arhscan v1–3). Lengths are metres unless marked mm."""
 import argparse
 import json
 import os
@@ -440,7 +440,7 @@ def export(folder, destination, clip=None):
             fields.update({"color"+color: points["rgb"][:, i].copy()
                            for i, color in enumerate(("Red", "Green", "Blue"))})
             with pye57.E57(str(temp), mode="w") as out:
-                out.write_scan_raw(fields, name="LidarScan")
+                out.write_scan_raw(fields, name="LidArch")
         else:
             header = ("ply\nformat binary_little_endian 1.0\n"
                       f"element vertex {len(points)}\n"

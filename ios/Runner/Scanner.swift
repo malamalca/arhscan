@@ -83,7 +83,7 @@ final class Scanner: NSObject, FlutterPlatformView, ARSessionDelegate {
                 if granted { self.begin() }
                 else {
                     self.denied = true
-                    self.hint = "Allow Camera in Settings, then reopen LidarScan."
+                    self.hint = "Allow Camera in Settings, then reopen LidArch."
                 }
             }
         }
@@ -610,7 +610,7 @@ private final class Recording {
 
     func status(_ ok: Bool, _ guidance: String) -> [String: Any] {
         var hint = guidance
-        if mode == "saved" { hint = "Saved in Files → On My iPhone → LidarScan." }
+        if mode == "saved" { hint = "Saved in Files → On My iPhone → LidArch." }
         else if mode == "paused" && ok { hint = "Paused. Stay near the scanned area." }
         var values: [String: Any] = ["mode": mode, "tracking": ok, "hint": hint, "frames": count,
             "seconds": Int(seconds), "mb": String(format: "%.1f", Double(bytes)/1_000_000),

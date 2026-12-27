@@ -270,7 +270,7 @@ void main() {
             'mode': 'ready',
             'tracking': false,
             'cameraDenied': true,
-            'hint': 'Allow Camera in Settings, then reopen LidarScan.',
+            'hint': 'Allow Camera in Settings, then reopen LidArch.',
           },
         );
       }

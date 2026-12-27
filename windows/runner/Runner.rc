@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "ARHIM d.o.o." "\0"
-            VALUE "FileDescription", "LidarScan" "\0"
+            VALUE "FileDescription", "LidArch" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "lidarscan" "\0"
+            VALUE "InternalName", "lidarch" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 ARHIM d.o.o. All rights reserved." "\0"
-            VALUE "OriginalFilename", "lidarscan.exe" "\0"
-            VALUE "ProductName", "LidarScan" "\0"
+            VALUE "OriginalFilename", "lidarch.exe" "\0"
+            VALUE "ProductName", "LidArch" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END
